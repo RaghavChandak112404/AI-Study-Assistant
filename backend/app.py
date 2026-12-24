@@ -1,3 +1,4 @@
+from pathlib import Path
 from typing import Any, Mapping
 import sqlite3
 
@@ -9,19 +10,39 @@ from flask_jwt_extended import (
     get_jwt_identity,
     jwt_required,
 )
-import fitz  # PyMuPDF
 import google.generativeai as genai
 import requests
+from werkzeug.exceptions import RequestEntityTooLarge
 
 from auth_service import GoogleAuthError, verify_google_id_token
 from config import AppConfig, load_config
-from db import close_db, get_user_by_sub, init_db, upsert_google_user
+from db import (
+    close_db,
+    get_user_by_sub,
+    init_db,
+    list_documents_by_owner,
+    upsert_google_user,
+)
+from document_service import (
+    DocumentServiceError,
+    build_document_warnings,
+    delete_owner_document,
+    get_owner_document,
+    ingest_pdf_document,
+    serialize_public_document,
+)
 
 MODEL_NAME = "gemini-2.5-flash"
+# Outer multipart limit slightly above 10 MB PDF cap to account for form boundaries.
+MAX_REQUEST_CONTENT_LENGTH = 11 * 1024 * 1024
 
 
 def _error_response(code: str, message: str, status_code: int):
-    return jsonify({"error": {"code": code, "message": message}}), status_code
+    return jsonify({"success": False, "error": {"code": code, "message": message}}), status_code
+
+
+def _success_response(data: dict[str, Any], status_code: int = 200):
+    return jsonify({"success": True, "data": data}), status_code
 
 
 def _public_user_profile(user: dict[str, Any]) -> dict[str, Any]:
@@ -39,27 +60,6 @@ def _get_gemini_model():
         return None
     genai.configure(api_key=api_key)
     return genai.GenerativeModel(MODEL_NAME)
-
-
-def extract_text_from_pdf_stream(buf: bytes) -> str:
-    doc = fitz.open(stream=buf, filetype="pdf")
-    return "\n".join([p.get_text("text") for p in doc])
-
-
-def ai_summarize(text: str) -> str:
-    model = _get_gemini_model()
-    if model is None:
-        raise RuntimeError("GEMINI_API_KEY is not configured.")
-    prompt = f"Summarize into clean bullet points. No markdown syntax like ** or *.\n\n{text[:15000]}"
-    return model.generate_content(prompt).text.strip()
-
-
-def ai_keywords(text: str) -> str:
-    model = _get_gemini_model()
-    if model is None:
-        raise RuntimeError("GEMINI_API_KEY is not configured.")
-    prompt = f"Give 10 comma-separated keywords only:\n\n{text[:8000]}"
-    return model.generate_content(prompt).text.strip()
 
 
 def youtube_search(q, api_key, n=5):
@@ -129,6 +129,14 @@ def _register_jwt_handlers(jwt: JWTManager) -> None:
 
 
 def _register_error_handlers(app: Flask) -> None:
+    @app.errorhandler(RequestEntityTooLarge)
+    def _handle_413(_err):
+        return _error_response(
+            "file_too_large",
+            "PDF exceeds the maximum supported file size of 10 MB.",
+            413,
+        )
+
     @app.errorhandler(404)
     def _handle_404(_err):
         return _error_response("NOT_FOUND", "Endpoint not found.", 404)
@@ -154,6 +162,7 @@ def create_app(
     app.config["SECRET_KEY"] = cfg.jwt_secret
     app.config["JWT_SECRET_KEY"] = cfg.jwt_secret
     app.config["JWT_ACCESS_TOKEN_EXPIRES"] = cfg.jwt_access_token_expires
+    app.config["MAX_CONTENT_LENGTH"] = MAX_REQUEST_CONTENT_LENGTH
     app.config["GOOGLE_CLIENT_ID"] = cfg.google_client_id
     app.config["DATA_DIR"] = str(cfg.data_dir)
     app.config["DB_PATH"] = str(cfg.db_path)
@@ -246,50 +255,102 @@ def create_app(
             return _error_response("INVALID_TOKEN", "User session is no longer valid.", 401)
         return jsonify({"user": _public_user_profile(user)}), 200
 
-    # ---------- PDF Upload (legacy, unchanged scope beyond JWT protection) ----------
+    # ---------- Documents API (Owner-Scoped) ----------
+    @app.route("/documents", methods=["POST"])
+    @jwt_required()
+    def upload_document():
+        if "file" not in request.files:
+            return _error_response("missing_file", "A PDF file field named 'file' is required.", 400)
+
+        file_storage = request.files["file"]
+        if file_storage is None or file_storage.filename is None or not file_storage.filename.strip():
+            return _error_response("missing_file", "Please select a PDF file to upload.", 400)
+
+        owner_google_sub = get_jwt_identity()
+        data_dir = Path(app.config["DATA_DIR"])
+        try:
+            result = ingest_pdf_document(
+                owner_google_sub=owner_google_sub,
+                file_storage=file_storage,
+                data_dir=data_dir,
+            )
+        except DocumentServiceError as err:
+            return _error_response(err.code, err.message, err.status_code)
+
+        return _success_response(
+            {
+                "document": result.document,
+                "duplicate": result.duplicate,
+                "warnings": result.warnings,
+            },
+            result.status_code,
+        )
+
+    @app.route("/documents", methods=["GET"])
+    @jwt_required()
+    def list_documents():
+        owner_google_sub = get_jwt_identity()
+        try:
+            docs = list_documents_by_owner(owner_google_sub)
+        except sqlite3.Error:
+            return _error_response("storage_error", "Unable to load documents.", 500)
+
+        return _success_response(
+            {
+                "documents": [serialize_public_document(d) for d in docs],
+            },
+            200,
+        )
+
+    @app.route("/documents/<document_id>", methods=["GET"])
+    @jwt_required()
+    def get_document(document_id: str):
+        owner_google_sub = get_jwt_identity()
+        try:
+            doc = get_owner_document(owner_google_sub, document_id)
+        except DocumentServiceError as err:
+            return _error_response(err.code, err.message, err.status_code)
+        except sqlite3.Error:
+            return _error_response("storage_error", "Unable to load document.", 500)
+
+        return _success_response(
+            {
+                "document": serialize_public_document(doc),
+                "warnings": build_document_warnings(doc),
+            },
+            200,
+        )
+
+    @app.route("/documents/<document_id>", methods=["DELETE"])
+    @jwt_required()
+    def delete_document(document_id: str):
+        owner_google_sub = get_jwt_identity()
+        data_dir = Path(app.config["DATA_DIR"])
+        try:
+            delete_owner_document(owner_google_sub, document_id, data_dir)
+        except DocumentServiceError as err:
+            return _error_response(err.code, err.message, err.status_code)
+
+        return _success_response({"deleted": True, "id": document_id}, 200)
+
+    # ---------- Deprecated Legacy Endpoints ----------
     @app.route("/upload_pdf", methods=["POST"])
     @jwt_required()
     def upload_pdf():
-        if "file" not in request.files:
-            return _error_response("FILE_REQUIRED", "No PDF file provided.", 400)
-        f = request.files["file"]
-        pdf_bytes = f.read()
-        try:
-            text = extract_text_from_pdf_stream(pdf_bytes)
-        except Exception:
-            return _error_response("PDF_EXTRACT_FAILED", "Failed to extract text from PDF.", 500)
-
-        try:
-            summary = ai_summarize(text)
-            keywords = ai_keywords(text)
-        except RuntimeError:
-            return _error_response("LLM_NOT_CONFIGURED", "AI service is not configured.", 503)
-
-        return jsonify(
-            {
-                "summary": summary,
-                "keywords": keywords,
-                "raw_text": text[:20000],
-            }
+        return _error_response(
+            "deprecated_endpoint",
+            "Use POST /documents for PDF uploads.",
+            410,
         )
 
-    # ---------- Ask AI (legacy, unchanged scope beyond JWT protection) ----------
     @app.route("/ask", methods=["POST"])
     @jwt_required()
     def ask():
-        data = request.get_json(silent=True) or {}
-        context = data.get("context", "")
-        question = data.get("question", "")
-        model = _get_gemini_model()
-        if model is None:
-            return _error_response("LLM_NOT_CONFIGURED", "AI service is not configured.", 503)
-        prompt = (
-            "Answer concisely using the given context. "
-            "Use plain text bullets (•) if needed. No markdown bold.\n\n"
-            f"Context:\n{context[:15000]}\n\nQuestion: {question}"
+        return _error_response(
+            "deprecated_endpoint",
+            "Legacy whole-text /ask is disabled. Document chat will be implemented in a later phase.",
+            410,
         )
-        ans = model.generate_content(prompt).text.strip()
-        return jsonify({"answer": ans})
 
     # ---------- Recommend (kept outside MVP scope) ----------
     @app.route("/recommend", methods=["POST"])
