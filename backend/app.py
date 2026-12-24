@@ -150,6 +150,19 @@ def _register_error_handlers(app: Flask) -> None:
         return _error_response("INTERNAL_ERROR", "An unexpected server error occurred.", 500)
 
 
+def _get_embedder(app: Flask):
+    embedder = app.config.get("EMBEDDER")
+    if embedder is not None:
+        return embedder
+    if not app.config.get("AUTO_INDEX_ON_UPLOAD", True):
+        return None
+    from retrieval.embedder import SentenceTransformerEmbedder
+
+    embedder = SentenceTransformerEmbedder()
+    app.config["EMBEDDER"] = embedder
+    return embedder
+
+
 def create_app(
     config: AppConfig | None = None,
     env: Mapping[str, str] | None = None,
@@ -273,6 +286,8 @@ def create_app(
                 owner_google_sub=owner_google_sub,
                 file_storage=file_storage,
                 data_dir=data_dir,
+                embedder=_get_embedder(app),
+                chunk_config=app.config.get("CHUNK_CONFIG"),
             )
         except DocumentServiceError as err:
             return _error_response(err.code, err.message, err.status_code)

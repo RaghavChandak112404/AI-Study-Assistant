@@ -26,7 +26,11 @@ def test_env(tmp_path: Path) -> dict[str, str]:
 
 @pytest.fixture
 def app(test_env: dict[str, str]):
-    return create_app(env=test_env, load_dotenv_file=False)
+    return create_app(
+        env=test_env,
+        load_dotenv_file=False,
+        overrides={"AUTO_INDEX_ON_UPLOAD": False},
+    )
 
 
 @pytest.fixture

@@ -144,6 +144,13 @@ def serialize_public_document(doc: dict[str, Any]) -> dict[str, Any]:
         "empty_page_numbers": doc["empty_page_numbers"],
         "error_code": doc["error_code"],
         "error_message": doc["error_message"],
+        "index_status": doc.get("index_status", "pending"),
+        "index_error_code": doc.get("index_error_code"),
+        "index_error_message": doc.get("index_error_message"),
+        "chunk_count": doc.get("chunk_count", 0),
+        "indexed_at": doc.get("indexed_at"),
+        "embedding_model_name": doc.get("embedding_model_name"),
+        "chunker_config_version": doc.get("chunker_config_version"),
         "created_at": doc["created_at"],
         "updated_at": doc["updated_at"],
     }
@@ -227,6 +234,8 @@ def ingest_pdf_document(
     owner_google_sub: str,
     file_storage: FileStorage,
     data_dir: Path,
+    embedder: Any = None,
+    chunk_config: Any = None,
 ) -> IngestResult:
     """Validate, persist, extract page text, and finalize a PDF synchronously.
 
@@ -325,10 +334,34 @@ def ingest_pdf_document(
             page_count=extracted.page_count,
             empty_page_numbers=extracted.empty_page_numbers,
         )
+        warnings = build_document_warnings(doc)
+
+        if embedder is not None:
+            from retrieval.service import index_document_for_owner
+
+            idx_res = index_document_for_owner(
+                owner_google_sub=owner_google_sub,
+                document_id=document_id,
+                data_dir=data_dir,
+                embedder=embedder,
+                chunk_config=chunk_config,
+            )
+            refreshed = get_document_by_id_and_owner(document_id, owner_google_sub)
+            if refreshed is not None:
+                doc = refreshed
+            if idx_res.get("status") == "failed":
+                warnings.append(
+                    {
+                        "code": "indexing_failed",
+                        "message": idx_res.get("error_message")
+                        or "Search indexing failed. The PDF remains available in your Library.",
+                    }
+                )
+
         return IngestResult(
             document=serialize_public_document(doc),
             duplicate=False,
-            warnings=build_document_warnings(doc),
+            warnings=warnings,
             status_code=201,
         )
     except PdfValidationError as err:
@@ -405,7 +438,10 @@ def delete_owner_document(owner_google_sub: str, document_id: str, data_dir: Pat
         ) from None
 
     try:
+        from retrieval.index_store import delete_document_index
+
         _remove_document_artifacts(data_dir, doc["stored_path"])
+        delete_document_index(data_dir, owner_google_sub, document_id)
     except (OSError, DocumentServiceError) as exc:
         logger.warning("Document artifact deletion failed: %s", type(exc).__name__)
         raise DocumentServiceError(

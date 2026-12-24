@@ -1,0 +1,239 @@
+{
+  "description": "Evaluation benchmark with 26 questions (20 answerable, 6 unanswerable) for Phase 3 retrieval calibration.",
+  "questions": [
+    {
+      "id": "q01",
+      "target_doc_id": "eval_doc_ml",
+      "question": "What is the formula and purpose of precision in classification?",
+      "answerable": true,
+      "expected_pages": [3],
+      "category": "direct_factual",
+      "rationale": "Precision is defined on page 3 as TP / (TP + FP) with spam filtering example."
+    },
+    {
+      "id": "q02",
+      "target_doc_id": "eval_doc_ml",
+      "question": "Which metric should be prioritized in medical screening so positive cases are not missed?",
+      "answerable": true,
+      "expected_pages": [3],
+      "category": "confusable_metric",
+      "rationale": "Recall (sensitivity) is explained on page 3 for medical screening, distinct from precision and specificity."
+    },
+    {
+      "id": "q03",
+      "target_doc_id": "eval_doc_ml",
+      "question": "How does L1 regularization differ from L2 regularization in handling model weights?",
+      "answerable": true,
+      "expected_pages": [4],
+      "category": "discrimination",
+      "rationale": "Page 4 contrasts Lasso (L1, sparsity/zero weights) and Ridge (L2, smooth shrinkage)."
+    },
+    {
+      "id": "q04",
+      "target_doc_id": "eval_doc_ml",
+      "question": "What happens to model convergence when the learning rate is set too high?",
+      "answerable": true,
+      "expected_pages": [6],
+      "category": "direct_factual",
+      "rationale": "Page 6 describes overshooting the minimum and diverging loss."
+    },
+    {
+      "id": "q05",
+      "target_doc_id": "eval_doc_ml",
+      "question": "Give an example of data leakage during preprocessing.",
+      "answerable": true,
+      "expected_pages": [7],
+      "category": "paraphrase",
+      "rationale": "Page 7 mentions fitting a scaler on the whole dataset before train/test splitting."
+    },
+    {
+      "id": "q06",
+      "target_doc_id": "eval_doc_ml",
+      "question": "Which learning paradigm works on unlabeled observations to find clusters or lower dimensions?",
+      "answerable": true,
+      "expected_pages": [2],
+      "category": "paraphrase",
+      "rationale": "Page 2 describes unsupervised learning, k-means, and PCA."
+    },
+    {
+      "id": "q07",
+      "target_doc_id": "eval_doc_db",
+      "question": "What does durability guarantee in ACID transactions and how is it normally implemented?",
+      "answerable": true,
+      "expected_pages": [2, 6],
+      "category": "multi_page",
+      "rationale": "Durability and WAL are introduced on page 2 and detailed further on page 6."
+    },
+    {
+      "id": "q08",
+      "target_doc_id": "eval_doc_db",
+      "question": "How is a phantom read different from a non-repeatable read?",
+      "answerable": true,
+      "expected_pages": [3],
+      "category": "confusable_term",
+      "rationale": "Page 3 explicitly contrasts dirty reads, non-repeatable reads, and phantom reads."
+    },
+    {
+      "id": "q09",
+      "target_doc_id": "eval_doc_db",
+      "question": "Why can a hash index not speed up BETWEEN range queries?",
+      "answerable": true,
+      "expected_pages": [4],
+      "category": "discrimination",
+      "rationale": "Page 4 contrasts hash indexes (equality only) with B-tree indexes (ordered/range scans)."
+    },
+    {
+      "id": "q10",
+      "target_doc_id": "eval_doc_db",
+      "question": "When is a sort-merge join especially effective compared with other join algorithms?",
+      "answerable": true,
+      "expected_pages": [5],
+      "category": "direct_factual",
+      "rationale": "Page 5 notes sort-merge join excels when inputs are pre-sorted by B-tree indexes."
+    },
+    {
+      "id": "q11",
+      "target_doc_id": "eval_doc_db",
+      "question": "What are redo and undo records used for when a database restarts after a crash?",
+      "answerable": true,
+      "expected_pages": [6],
+      "category": "paraphrase",
+      "rationale": "Page 6 describes WAL recovery with redo for committed and undo for uncommitted transactions."
+    },
+    {
+      "id": "q12",
+      "target_doc_id": "eval_doc_net",
+      "question": "What is the minimum header size difference between UDP and TCP?",
+      "answerable": true,
+      "expected_pages": [2],
+      "category": "direct_factual",
+      "rationale": "Page 2 states UDP uses 8 bytes vs TCP's minimum 20 bytes."
+    },
+    {
+      "id": "q13",
+      "target_doc_id": "eval_doc_net",
+      "question": "List the three messages exchanged to establish a TCP connection.",
+      "answerable": true,
+      "expected_pages": [3],
+      "category": "direct_factual",
+      "rationale": "Page 3 describes SYN, SYN-ACK, and ACK."
+    },
+    {
+      "id": "q14",
+      "target_doc_id": "eval_doc_net",
+      "question": "How does congestion control differ from flow control in TCP?",
+      "answerable": true,
+      "expected_pages": [4],
+      "category": "confusable_term",
+      "rationale": "Page 4 distinguishes rwnd (receiver buffer) from cwnd (network router congestion)."
+    },
+    {
+      "id": "q15",
+      "target_doc_id": "eval_doc_net",
+      "question": "What does the TTL field control in a DNS response?",
+      "answerable": true,
+      "expected_pages": [6],
+      "category": "direct_factual",
+      "rationale": "Page 6 defines Time-To-Live caching duration in seconds."
+    },
+    {
+      "id": "q16",
+      "target_doc_id": "eval_doc_algo",
+      "question": "Which data structure does Breadth-First Search use to find shortest paths in unweighted graphs?",
+      "answerable": true,
+      "expected_pages": [2],
+      "category": "confusable_term",
+      "rationale": "Page 2 specifies FIFO queue for BFS (contrasted with LIFO stack in DFS on page 3)."
+    },
+    {
+      "id": "q17",
+      "target_doc_id": "eval_doc_algo",
+      "question": "Which traversal algorithm supports topological sorting of a directed acyclic graph?",
+      "answerable": true,
+      "expected_pages": [3],
+      "category": "discrimination",
+      "rationale": "Page 3 links DFS to topological sorting of DAGs and cycle detection."
+    },
+    {
+      "id": "q18",
+      "target_doc_id": "eval_doc_algo",
+      "question": "Why does Dijkstra's algorithm fail when edges have negative weights?",
+      "answerable": true,
+      "expected_pages": [4],
+      "category": "direct_factual",
+      "rationale": "Page 4 explains negative edge weights violate Dijkstra's greedy assumption."
+    },
+    {
+      "id": "q19",
+      "target_doc_id": "eval_doc_algo",
+      "question": "How can you detect a negative-weight cycle using Bellman-Ford?",
+      "answerable": true,
+      "expected_pages": [5],
+      "category": "discrimination",
+      "rationale": "Page 5 explains checking on the V-th pass whether any distance still decreases."
+    },
+    {
+      "id": "q20",
+      "target_doc_id": "eval_doc_algo",
+      "question": "What data structure prevents cycles while building a spanning tree with Kruskal's algorithm?",
+      "answerable": true,
+      "expected_pages": [6],
+      "category": "direct_factual",
+      "rationale": "Page 6 specifies Disjoint Set Union (Union-Find)."
+    },
+    {
+      "id": "u01",
+      "target_doc_id": "eval_doc_ml",
+      "question": "How does multi-head self-attention work inside a Transformer decoder block?",
+      "answerable": false,
+      "expected_pages": [],
+      "category": "unanswerable",
+      "rationale": "Transformers and self-attention are never mentioned in the ML notes."
+    },
+    {
+      "id": "u02",
+      "target_doc_id": "eval_doc_ml",
+      "question": "What reward discount factor is recommended for Proximal Policy Optimization (PPO)?",
+      "answerable": false,
+      "expected_pages": [],
+      "category": "unanswerable",
+      "rationale": "Reinforcement learning and PPO are absent from the document."
+    },
+    {
+      "id": "u03",
+      "target_doc_id": "eval_doc_db",
+      "question": "How does Cassandra configure quorum consistency across multiple data centers?",
+      "answerable": false,
+      "expected_pages": [],
+      "category": "unanswerable",
+      "rationale": "NoSQL databases and Cassandra replication are not covered."
+    },
+    {
+      "id": "u04",
+      "target_doc_id": "eval_doc_net",
+      "question": "What cipher suites were deprecated when TLS 1.3 replaced TLS 1.2?",
+      "answerable": false,
+      "expected_pages": [],
+      "category": "unanswerable",
+      "rationale": "TLS versions and cryptography are absent from the networking notes."
+    },
+    {
+      "id": "u05",
+      "target_doc_id": "eval_doc_net",
+      "question": "How does BGP prevent autonomous system routing loops using AS_PATH?",
+      "answerable": false,
+      "expected_pages": [],
+      "category": "unanswerable",
+      "rationale": "Inter-domain routing and BGP are not mentioned."
+    },
+    {
+      "id": "u06",
+      "target_doc_id": "eval_doc_algo",
+      "question": "What is the amortized runtime of decrement-key in a Fibonacci heap?",
+      "answerable": false,
+      "expected_pages": [],
+      "category": "unanswerable",
+      "rationale": "Fibonacci heaps are not discussed; only binary min-heap is mentioned for Dijkstra."
+    }
+  ]
+}

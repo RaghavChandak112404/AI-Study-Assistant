@@ -154,8 +154,15 @@ export default function LibraryPage() {
                   <div style={{ fontSize: 14, fontWeight: 600 }}>{doc.filename}</div>
                   <div style={{ fontSize: 12, color: "var(--muted)", marginTop: 4 }}>
                     {doc.page_count} page(s) · {formatFileSize(doc.file_size)} · Status:{" "}
-                    {doc.status} · {formatDate(doc.created_at)}
+                    {doc.status} · Index: {doc.index_status || "pending"}
+                    {doc.chunk_count > 0 ? ` (${doc.chunk_count} chunks)` : ""} ·{" "}
+                    {formatDate(doc.created_at)}
                   </div>
+                  {doc.index_error_message && (
+                    <div style={{ fontSize: 12, color: "#fbbf24", marginTop: 4 }}>
+                      {doc.index_error_message}
+                    </div>
+                  )}
                   {doc.empty_page_count > 0 && (
                     <div style={{ fontSize: 12, color: "#fbbf24", marginTop: 4 }}>
                       {doc.empty_page_count} empty page(s) preserved (page{" "}
