@@ -1,0 +1,49 @@
+# Environment and secrets
+.env
+.env.*
+!.env.example
+**/.env
+**/.env.*
+!**/.env.example
+
+# Databases and local data
+*.db
+*.sqlite
+*.sqlite3
+data/
+uploads/
+storage/
+
+# Python environments and generated files
+venv/
+.venv/
+**/venv/
+**/.venv/
+__pycache__/
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Node and frontend build artifacts
+node_modules/
+**/node_modules/
+dist/
+**/dist/
+build/
+**/build/
+.vite/
+coverage/
+
+# Common local/editor artifacts
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Phase 1A preserved backups and legacy stray lockfile
+*.phase1a-backup
+/backend/frontend/package-lock.json
