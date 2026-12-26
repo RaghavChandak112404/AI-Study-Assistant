@@ -1,10 +1,10 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import api from "../api";
+import api, { extractApiError } from "../api";
 
 const GOOGLE_CLIENT_ID = (import.meta.env.VITE_GOOGLE_CLIENT_ID || "").trim();
 
-export default function LoginPage({ onAuthenticated }) {
+export default function LoginPage({ onAuthenticated, sessionNotice = "" }) {
   const nav = useNavigate();
   const buttonRef = useRef(null);
   const [loading, setLoading] = useState(false);
@@ -38,9 +38,7 @@ export default function LoginPage({ onAuthenticated }) {
         }
         nav("/", { replace: true });
       } catch (err) {
-        setError(
-          err.response?.data?.error?.message || "Google sign-in failed. Please try again."
-        );
+        setError(extractApiError(err, "Google sign-in failed. Please try again."));
       } finally {
         setLoading(false);
       }
@@ -100,14 +98,31 @@ export default function LoginPage({ onAuthenticated }) {
 
   return (
     <div style={{ display: "grid", placeItems: "center", height: "100vh" }}>
-      <div className="glass auth-panel" style={{ textAlign: "center" }}>
-        <h2 style={{ marginTop: 0, marginBottom: 6 }}>AI Study Assistant</h2>
-        <p style={{ color: "var(--muted)", fontSize: 14, marginTop: 0, marginBottom: 20 }}>
+      <section className="glass auth-panel" style={{ textAlign: "center" }} aria-labelledby="login-heading">
+        <h1 id="login-heading" style={{ marginTop: 0, marginBottom: 6, fontSize: 22 }}>
+          AI Study Assistant
+        </h1>
+        <p style={{ color: "var(--muted)", fontSize: 14, marginTop: 0, marginBottom: 16 }}>
           Sign in with your Google account to continue.
         </p>
 
+        {sessionNotice && !error && (
+          <div
+            role="status"
+            aria-live="polite"
+            style={{
+              fontSize: 13,
+              color: "#fbbf24",
+              marginBottom: 14,
+              lineHeight: 1.4,
+            }}
+          >
+            {sessionNotice}
+          </div>
+        )}
+
         {!GOOGLE_CLIENT_ID ? (
-          <div style={{ fontSize: 13, color: "#ff9b9b", lineHeight: 1.5 }}>
+          <div role="alert" style={{ fontSize: 13, color: "#ff9b9b", lineHeight: 1.5 }}>
             Google Sign-In is not configured. Set <code>VITE_GOOGLE_CLIENT_ID</code> in{" "}
             <code>frontend/.env</code> and restart the dev server.
           </div>
@@ -115,17 +130,23 @@ export default function LoginPage({ onAuthenticated }) {
           <div style={{ display: "grid", gap: 12, justifyItems: "center" }}>
             <div ref={buttonRef} style={{ minHeight: 44 }} />
             {!gisReady && !error && (
-              <div style={{ fontSize: 12, color: "var(--muted)" }}>Loading Google Sign-In…</div>
+              <div role="status" style={{ fontSize: 12, color: "var(--muted)" }}>
+                Loading Google Sign-In…
+              </div>
             )}
             {loading && (
-              <div style={{ fontSize: 12, color: "var(--muted)" }}>Signing you in…</div>
+              <div role="status" aria-live="polite" style={{ fontSize: 12, color: "var(--muted)" }}>
+                Signing you in…
+              </div>
             )}
             {error && (
-              <div style={{ fontSize: 12, color: "#ff9b9b", lineHeight: 1.4 }}>{error}</div>
+              <div role="alert" style={{ fontSize: 12, color: "#ff9b9b", lineHeight: 1.4 }}>
+                {error}
+              </div>
             )}
           </div>
         )}
-      </div>
+      </section>
     </div>
   );
 }

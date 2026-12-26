@@ -15,17 +15,17 @@ export default function AccountPage({ user: propUser, onLogout }) {
     } else {
       clearAuthSession();
     }
-    nav("/login");
+    nav("/login", { replace: true });
   };
 
   if (!token || !email) {
     return (
-      <div className="glass" style={{ padding: 16, borderRadius: 14 }}>
+      <section className="glass" style={{ padding: 16, borderRadius: 14 }}>
         <div>You are not logged in.</div>
-        <button className="btn" style={{ marginTop: 10 }} onClick={() => nav("/login")}>
+        <button type="button" className="btn" style={{ marginTop: 10 }} onClick={() => nav("/login")}>
           Go to Login
         </button>
-      </div>
+      </section>
     );
   }
 
@@ -35,18 +35,19 @@ export default function AccountPage({ user: propUser, onLogout }) {
       : null;
 
   return (
-    <div className="glass" style={{ padding: 16, borderRadius: 14, maxWidth: 500 }}>
-      <h3>Account</h3>
+    <section className="glass" style={{ padding: 16, borderRadius: 14, maxWidth: 500 }}>
+      <h2 style={{ marginTop: 0 }}>Account</h2>
       <div style={{ display: "flex", gap: 12, alignItems: "center" }}>
         {safePicture ? (
           <img
             src={safePicture}
-            alt={displayName}
+            alt={`${displayName} profile photo`}
             referrerPolicy="no-referrer"
             style={{ width: 44, height: 44, borderRadius: 999, objectFit: "cover" }}
           />
         ) : (
           <div
+            aria-hidden="true"
             style={{
               width: 44,
               height: 44,
@@ -56,6 +57,7 @@ export default function AccountPage({ user: propUser, onLogout }) {
               alignItems: "center",
               justifyContent: "center",
               fontWeight: 700,
+              color: "#fff",
             }}
           >
             {(displayName || email)[0].toUpperCase()}
@@ -67,10 +69,11 @@ export default function AccountPage({ user: propUser, onLogout }) {
         </div>
       </div>
       <div style={{ display: "flex", gap: 8, marginTop: 14 }}>
-        <button className="btn" onClick={() => nav("/")}>
+        <button type="button" className="btn" onClick={() => nav("/")}>
           Back to Dashboard
         </button>
         <button
+          type="button"
           className="btn"
           style={{ background: "rgba(255,80,80,.25)", borderColor: "rgba(255,80,80,.4)" }}
           onClick={logout}
@@ -78,6 +81,6 @@ export default function AccountPage({ user: propUser, onLogout }) {
           Log Out
         </button>
       </div>
-    </div>
+    </section>
   );
 }

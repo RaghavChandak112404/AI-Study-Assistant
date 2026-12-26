@@ -1,7 +1,7 @@
-import React, { useEffect, useState } from "react";
-import { BrowserRouter as Router, Routes, Route, Navigate } from "react-router-dom";
+import React, { useCallback, useEffect, useState } from "react";
+import { BrowserRouter as Router, Routes, Route, Navigate, Link, useLocation } from "react-router-dom";
 
-import api, { clearAuthSession, getStoredUser } from "./api";
+import api, { clearAuthSession, getStoredUser, setUnauthorizedHandler } from "./api";
 import Sidebar from "./components/Sidebar.jsx";
 import Background from "./components/Background.jsx";
 import Topbar from "./components/Topbar.jsx";
@@ -12,15 +12,94 @@ import RecommendPage from "./pages/RecommendPage.jsx";
 import AccountPage from "./pages/AccountPage.jsx";
 import LoginPage from "./pages/LoginPage.jsx";
 
+const PAGE_TITLES = {
+  "/": "Dashboard",
+  "/library": "My Library",
+  "/chat": "Ask AI",
+  "/recommend": "Recommendations",
+  "/account": "Account",
+};
+
+function NotFoundPage() {
+  return (
+    <section className="glass" style={{ padding: 24, borderRadius: 14, maxWidth: 560 }}>
+      <h2 style={{ marginTop: 0 }}>Page not found</h2>
+      <p style={{ color: "var(--muted)", fontSize: 14, lineHeight: 1.5 }}>
+        The page you requested does not exist. Use the links below to return to your workspace.
+      </p>
+      <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginTop: 14 }}>
+        <Link className="btn btn-primary" to="/">
+          Dashboard
+        </Link>
+        <Link className="btn" to="/library">
+          My Library
+        </Link>
+        <Link className="btn" to="/chat">
+          Ask AI
+        </Link>
+      </div>
+    </section>
+  );
+}
+
+function AuthenticatedShell({ user, onLogout }) {
+  const location = useLocation();
+  const title = PAGE_TITLES[location.pathname] || "Not Found";
+
+  return (
+    <div className="app">
+      <a className="skip-link" href="#main-content">
+        Skip to main content
+      </a>
+      <Sidebar user={user} onLogout={onLogout} />
+      <div className="main">
+        <Topbar title={title} user={user} />
+        <main id="main-content" tabIndex={-1}>
+          <Routes>
+            <Route path="/" element={<Dashboard />} />
+            <Route path="/library" element={<LibraryPage />} />
+            <Route path="/chat" element={<ChatPage />} />
+            <Route path="/recommend" element={<RecommendPage />} />
+            <Route path="/account" element={<AccountPage user={user} onLogout={onLogout} />} />
+            <Route path="/login" element={<Navigate to="/" replace />} />
+            <Route path="/signup" element={<Navigate to="/" replace />} />
+            <Route path="*" element={<NotFoundPage />} />
+          </Routes>
+        </main>
+      </div>
+    </div>
+  );
+}
+
 export default function App() {
   const [token, setToken] = useState(() => localStorage.getItem("token"));
   const [user, setUser] = useState(() => getStoredUser());
   const [checkingSession, setCheckingSession] = useState(() => Boolean(localStorage.getItem("token")));
+  const [sessionNotice, setSessionNotice] = useState("");
 
   useEffect(() => {
     const saved = localStorage.getItem("theme");
     if (saved === "light") document.documentElement.classList.add("light");
   }, []);
+
+  const clearSessionState = useCallback((notice = "") => {
+    clearAuthSession();
+    setToken(null);
+    setUser(null);
+    setCheckingSession(false);
+    setSessionNotice(notice);
+  }, []);
+
+  useEffect(() => {
+    setUnauthorizedHandler((code) => {
+      const msg =
+        code === "TOKEN_EXPIRED"
+          ? "Your session expired. Please sign in again."
+          : "Your session is no longer valid. Please sign in again.";
+      clearSessionState(msg);
+    });
+    return () => setUnauthorizedHandler(null);
+  }, [clearSessionState]);
 
   useEffect(() => {
     if (!token) {
@@ -29,23 +108,25 @@ export default function App() {
     }
 
     let cancelled = false;
+    setCheckingSession(true);
     api
       .get("/me")
       .then((res) => {
         if (cancelled) return;
         const verifiedUser = res.data?.user || null;
-        setUser(verifiedUser);
-        if (verifiedUser) {
-          localStorage.setItem("user", JSON.stringify(verifiedUser));
-          localStorage.setItem("userEmail", verifiedUser.email || "");
+        if (!verifiedUser) {
+          clearSessionState("Unable to verify your session. Please sign in again.");
+          return;
         }
+        setUser(verifiedUser);
+        setSessionNotice("");
+        localStorage.setItem("user", JSON.stringify(verifiedUser));
+        localStorage.setItem("userEmail", verifiedUser.email || "");
       })
       .catch((err) => {
         if (cancelled) return;
         if (err.response?.status === 401) {
-          clearAuthSession();
-          setToken(null);
-          setUser(null);
+          clearSessionState("Your session expired or is invalid. Please sign in again.");
         }
       })
       .finally(() => {
@@ -55,54 +136,49 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [token]);
+  }, [token, clearSessionState]);
 
   const handleAuthenticated = (accessToken, userProfile) => {
     localStorage.setItem("token", accessToken);
     localStorage.setItem("user", JSON.stringify(userProfile));
     localStorage.setItem("userEmail", userProfile?.email || "");
+    setSessionNotice("");
     setToken(accessToken);
     setUser(userProfile);
   };
 
   const handleLogout = () => {
-    clearAuthSession();
-    setToken(null);
-    setUser(null);
+    clearSessionState("");
   };
 
   return (
     <Router>
       <Background />
       {checkingSession ? (
-        <div style={{ display: "grid", placeItems: "center", height: "100vh" }}>
+        <div
+          role="status"
+          aria-live="polite"
+          style={{ display: "grid", placeItems: "center", height: "100vh" }}
+        >
           <div className="glass auth-panel" style={{ textAlign: "center" }}>
             <div style={{ color: "var(--muted)", fontSize: 14 }}>Checking session…</div>
           </div>
         </div>
       ) : token ? (
-        <div className="app">
-          <div className="sidebar">
-            <Sidebar user={user} onLogout={handleLogout} />
-          </div>
-          <div className="main">
-            <Topbar title={window.location.pathname === "/" ? "Dashboard" : ""} />
-            <Routes>
-              <Route path="/" element={<Dashboard />} />
-              <Route path="/library" element={<LibraryPage />} />
-              <Route path="/chat" element={<ChatPage />} />
-              <Route path="/recommend" element={<RecommendPage />} />
-              <Route path="/account" element={<AccountPage user={user} onLogout={handleLogout} />} />
-              <Route path="*" element={<Navigate to="/" replace />} />
-            </Routes>
-          </div>
-        </div>
+        <AuthenticatedShell user={user} onLogout={handleLogout} />
       ) : (
-        <Routes>
-          <Route path="/login" element={<LoginPage onAuthenticated={handleAuthenticated} />} />
-          <Route path="/signup" element={<Navigate to="/login" replace />} />
-          <Route path="*" element={<Navigate to="/login" replace />} />
-        </Routes>
+        <main id="main-content">
+          <Routes>
+            <Route
+              path="/login"
+              element={
+                <LoginPage onAuthenticated={handleAuthenticated} sessionNotice={sessionNotice} />
+              }
+            />
+            <Route path="/signup" element={<Navigate to="/login" replace />} />
+            <Route path="*" element={<Navigate to="/login" replace />} />
+          </Routes>
+        </main>
       )}
     </Router>
   );

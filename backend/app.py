@@ -448,7 +448,7 @@ def create_app(
     def ask():
         return _error_response(
             "deprecated_endpoint",
-            "Legacy whole-text /ask is disabled. Document chat will be implemented in a later phase.",
+            "Legacy whole-text /ask is disabled. Use POST /documents/<document_id>/chat for grounded single-document Q&A.",
             410,
         )
 

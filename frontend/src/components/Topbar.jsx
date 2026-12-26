@@ -1,18 +1,17 @@
 import React from "react";
 
-export default function Topbar({ title }) {
-  const email = localStorage.getItem("userEmail");
+export default function Topbar({ title, user }) {
+  const email = user?.email || localStorage.getItem("userEmail");
+  const label = user?.name || (email ? email.split("@")[0] : "");
 
   return (
-    <div className="topbar">
+    <header className="topbar">
       <div className="page-title">{title}</div>
-
-      <div style={{display:'flex',alignItems:'center',gap:12}}>
-        <input className="input search" placeholder="Search notes or keywords…" />
-        <div style={{display:'flex',alignItems:'center',gap:10}}>
-          <div style={{fontSize:12,color:'var(--muted)'}}>{email ? email.split('@')[0] : 'Guest'}</div>
+      {label && (
+        <div style={{ fontSize: 13, color: "var(--muted)" }} aria-label="Signed in user">
+          {label}
         </div>
-      </div>
-    </div>
+      )}
+    </header>
   );
 }
