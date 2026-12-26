@@ -1,0 +1,51 @@
+{
+  "model_name": "gemini-embedding-001",
+  "dimension": 3072,
+  "init_seconds": 0.98,
+  "production_model_changed": false,
+  "note": "Separate comparison experiment; Phase 3 production model (sentence-transformers/all-MiniLM-L6-v2) remains unchanged. Config 900/100 was not completed because Free Tier rate limit (100 embed requests/min) returned 429 RESOURCE_EXHAUSTED.",
+  "runs": [
+    {
+      "embedding_model": "gemini-embedding-001",
+      "dimension": 3072,
+      "chunk_config": {
+        "version": "char-v1",
+        "unit": "characters",
+        "chunk_size_chars": 500,
+        "chunk_overlap_chars": 50
+      },
+      "total_chunks": 33,
+      "embed_time_seconds": 5.799,
+      "answerable_count": 20,
+      "unanswerable_count": 6,
+      "hit_at_5": 1.0,
+      "recall_at_5": 1.0,
+      "answerable_top1_summary": {
+        "min": 0.732,
+        "mean": 0.7674,
+        "median": 0.7697,
+        "max": 0.7918
+      },
+      "unanswerable_top1_summary": {
+        "min": 0.5806,
+        "mean": 0.6111,
+        "median": 0.6094,
+        "max": 0.6443
+      },
+      "wrong_chunk_score_summary": {
+        "min": 0.5851,
+        "mean": 0.6474,
+        "median": 0.6457,
+        "max": 0.7319
+      }
+    }
+  ],
+  "skipped_or_blocked_runs": [
+    {
+      "chunk_size_chars": 900,
+      "chunk_overlap_chars": 100,
+      "status": "BLOCKED_BY_RATE_LIMIT",
+      "detail": "429 RESOURCE_EXHAUSTED on Free Tier embed_content_free_tier_requests (limit: 100/min)"
+    }
+  ]
+}

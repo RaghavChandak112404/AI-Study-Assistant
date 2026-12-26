@@ -1,0 +1,106 @@
+{
+  "description": "Clearly fictional synthetic 1-page resume-like fixture mirroring dense multi-topic chunk structure without any real user data or personal identifiers.",
+  "doc_id": "eval_doc_synthetic_resume",
+  "filename": "jordan_rivera_synthetic_resume.pdf",
+  "pages": [
+    "JORDAN RIVERA\n+00-0000000000 | jordan.rivera@example.test | github.com/jordan-rivera-example | portfolio.example.test\n\nEDUCATION\nB.Tech in Computer Science and Engineering — Northbridge Institute of Technology\n2023 – 2027 | CGPA: 8.6 / 10.0 | Relevant Coursework: Data Structures, DBMS, Operating Systems, Computer Networks, Machine Learning\n\nSUMMARY\nSeeking to apply strong software engineering fundamentals to backend, full-stack, and applied machine learning internships with focus on reliable API design, testing, and measurable performance.\n\nTECHNICAL SKILLS\nLanguages: Python, TypeScript, JavaScript, SQL, C++\nFrameworks: Flask, React, Vite, FastAPI, Next.js, Node.js\nData & ML: PyTorch, scikit-learn, FAISS, NumPy, Pandas, PyMuPDF\nPractices: Clean Architecture, SOLID, Unit Testing, Debugging, REST APIs, Documentation\nEXPERIENCE\nBackend Ops Intern – Helios Ledger Labs\nAustin, Texas (Remote)\nJun 2026 – Aug 2026\n• Worked on an ML-based fraud risk-scoring service using gradient boosted trees and feature pipelines.\n• Built automated evaluation scripts to track precision, recall, and false-positive drift across synthetic batches.\n• Documented API latency budgets, schema contracts, and rollback checklists for staging releases.\n• Presented a benchmarking review comparing 5 open-source monitoring tools to engineering mentors.\n\nPROJECTS\nDocTrace Study Workspace | Flask, React, PyMuPDF, FAISS\n• Built a PDF extraction pipeline with page-aware chunking, checksum-verified vector indexes, and server-validated source citations.\n• Enforced owner-scoped document access and pre-generation abstention on unsupported questions.\n\nGridPulse Live Telemetry | FastAPI, Next.js, WebSockets, PostgreSQL\n• Engineered a backend with a real-time dashboard for streaming device diagnostics, alert filtering, and session replay.\n• Reduced p95 ingestion latency through batched writes and connection pooling.\n\nPathBench RL Agent | Python, PyTorch, Gymnasium\n• Trained a reinforcement learning controller with custom reward shaping, network sync, and live performance monitoring; benchmarked the agent against a rule-based baseline across 200 simulated runs.\n\nCERTIFICATIONS & LEADERSHIP\n• Cloud Foundations Workshop Participant (2025)\n• Teaching Assistant for Introductory Data Structures Lab (2025 – 2026)\n• HackNorth Finalist — Best Reliability Tooling (2025)\n• Note: Reference contact numbers available upon request."
+  ],
+  "questions": [
+    {
+      "id": "r01",
+      "question": "Where did I intern and what were the dates?",
+      "answerable": true,
+      "expected_pages": [1],
+      "expected_chunk_contains": "Helios Ledger Labs",
+      "category": "regression_natural"
+    },
+    {
+      "id": "r02",
+      "question": "intern",
+      "answerable": true,
+      "expected_pages": [1],
+      "expected_chunk_contains": "Helios Ledger Labs",
+      "category": "regression_short_lexical"
+    },
+    {
+      "id": "r03",
+      "question": "Helios Ledger Labs internship",
+      "answerable": true,
+      "expected_pages": [1],
+      "expected_chunk_contains": "Helios Ledger Labs",
+      "category": "regression_proper_noun"
+    },
+    {
+      "id": "r04",
+      "question": "What degree and university did Jordan attend?",
+      "answerable": true,
+      "expected_pages": [1],
+      "expected_chunk_contains": "Northbridge Institute",
+      "category": "semantic_education"
+    },
+    {
+      "id": "r05",
+      "question": "Which project used FastAPI and WebSockets for streaming telemetry?",
+      "answerable": true,
+      "expected_pages": [1],
+      "expected_chunk_contains": "GridPulse",
+      "category": "semantic_project"
+    },
+    {
+      "id": "r06",
+      "question": "What reward-based agent benchmark was completed?",
+      "answerable": true,
+      "expected_pages": [1],
+      "expected_chunk_contains": "PathBench",
+      "category": "semantic_paraphrase"
+    },
+    {
+      "id": "u_r01",
+      "question": "What is my passport number?",
+      "answerable": false,
+      "expected_pages": [],
+      "expected_chunk_contains": null,
+      "category": "regression_unanswerable"
+    },
+    {
+      "id": "u_r02",
+      "question": "What is my driver's license expiration date?",
+      "answerable": false,
+      "expected_pages": [],
+      "expected_chunk_contains": null,
+      "category": "unanswerable"
+    },
+    {
+      "id": "u_r03",
+      "question": "What salary was offered in my employment contract?",
+      "answerable": false,
+      "expected_pages": [],
+      "expected_chunk_contains": null,
+      "category": "unanswerable"
+    },
+    {
+      "id": "u_r04",
+      "question": "Which languages do I speak fluently for international travel?",
+      "answerable": false,
+      "expected_pages": [],
+      "expected_chunk_contains": null,
+      "category": "unanswerable"
+    },
+    {
+      "id": "u_r05",
+      "question": "What is my home street address and postal code?",
+      "answerable": false,
+      "expected_pages": [],
+      "expected_chunk_contains": null,
+      "category": "unanswerable"
+    },
+    {
+      "id": "u_r06",
+      "question": "What is my bank account routing number?",
+      "answerable": false,
+      "expected_pages": [],
+      "expected_chunk_contains": null,
+      "category": "unanswerable"
+    }
+  ]
+}

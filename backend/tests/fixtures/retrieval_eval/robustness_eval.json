@@ -1,0 +1,72 @@
+{
+  "description": "Expanded synthetic robustness evaluation suite (strictly fictional names/companies/acronyms; no real user data).",
+  "documents": [
+    {
+      "doc_id": "rob_doc_resume",
+      "filename": "jordan_rivera_robustness_resume.pdf",
+      "pages": [
+        "JORDAN RIVERA\njordan.rivera@example.test | github.com/jordan-rivera-example\n\nEDUCATION\nB.Tech in Computer Science and Engineering — Northbridge Institute of Technology\n2023 – 2027 | CGPA: 8.6 / 10.0 | Relevant Coursework: Data Structures, DBMS, Operating Systems, Networks, Machine Learning\n\nSUMMARY\nSoftware engineering student focused on backend systems, full-stack web apps, and applied ML pipelines.\n\nTECHNICAL SKILLS\nLanguages: Python, TypeScript, SQL, C++, C#\nFrameworks: Flask, React, Vite, FastAPI, Node.js\nData & ML: PyTorch, scikit-learn, FAISS, NumPy, PyMuPDF\nPractices: Unit Testing, REST APIs, Clean Architecture, Debugging\n\nEXPERIENCE\nBackend Ops Intern – Helios Ledger Labs\nAustin, Texas (Remote)\nJun 2026 – Aug 2026\n• Developed an ML-based fraud risk-scoring service using gradient boosted trees.\n• Built automated evaluation scripts tracking precision, recall, and false-positive drift.\n• Documented API latency budgets and release rollback checklists.\n\nLEADERSHIP & INITIATIVES\nJoint Coordinator – NOVA (Network Optimization & Validation Architecture)\nNorthbridge Institute of Technology\nJan 2025 – Dec 2025\n• Coordinated 12 student contributors building latency monitoring benchmarks for campus labs.\n• Authored onboarding guides and automated regression dashboards.\n\nPROJECTS\nDocTrace Workspace | Flask, React, PyMuPDF, FAISS\n• Built page-aware PDF extraction, checksum-verified FAISS indexes, and citation validation.\n\nCERTIFICATIONS\n• Cloud Foundations Workshop (2025)\n• HackNorth Finalist — Best Reliability Tooling (2025)"
+      ]
+    },
+    {
+      "doc_id": "rob_doc_boundary",
+      "filename": "split_heading_notes.pdf",
+      "pages": [
+        "SECTION A: OVERVIEW\nThis handout summarizes fictional engineering projects, coursework dates, and academic honors for evaluation of chunk-boundary context recovery.\n\n" ,
+        "WORK EXPERIENCE\n"
+      ]
+    }
+  ],
+  "boundary_doc": {
+    "doc_id": "rob_doc_split",
+    "filename": "boundary_resume_synthetic.pdf",
+    "pages": [
+      "ALEX CHEN — ACADEMIC PROFILE\nAcademic details and campus memberships for Alex Chen at Westview College. Studied distributed systems, compilers, and numerical optimization between Sep 2022 and May 2026. Participated in open-source study groups and contributed documentation to educational compilers. Maintained strong standing across laboratory assignments and capstone reviews.\n\nMore overview notes covering general campus workshops, library committees, volunteer tutoring sessions, hackathon participation, and peer code-review clubs. These activities emphasize teamwork, clear technical writing, and reproducible benchmarking habits across undergraduate coursework.\n\nWORK EXPERIENCE\n\nSoftware Engineering Intern — Cobalt Systems Inc.\nDenver, Colorado (Hybrid)\nMay 2025 – Jul 2025\n• Implemented telemetry batching and caching middleware in Python and PostgreSQL.\n• Added integration tests covering retry safety and idempotent event ingestion."
+    ]
+  },
+  "questions": [
+    {"id": "case_1", "target_doc_id": "rob_doc_resume", "category": "case_variant", "question": "NOVA", "answerable": true, "expected_contains": "NOVA"},
+    {"id": "case_2", "target_doc_id": "rob_doc_resume", "category": "case_variant", "question": "Nova", "answerable": true, "expected_contains": "NOVA"},
+    {"id": "case_3", "target_doc_id": "rob_doc_resume", "category": "case_variant", "question": "nova", "answerable": true, "expected_contains": "NOVA"},
+
+    {"id": "pn_1", "target_doc_id": "rob_doc_resume", "category": "proper_noun_variant", "question": "Helios Ledger Labs", "answerable": true, "expected_contains": "Helios Ledger Labs"},
+    {"id": "pn_2", "target_doc_id": "rob_doc_resume", "category": "proper_noun_variant", "question": "helios ledger labs", "answerable": true, "expected_contains": "Helios Ledger Labs"},
+    {"id": "pn_3", "target_doc_id": "rob_doc_resume", "category": "proper_noun_variant", "question": "HELIOS-LEDGER LABS!", "answerable": true, "expected_contains": "Helios Ledger Labs"},
+    {"id": "pn_4", "target_doc_id": "rob_doc_resume", "category": "proper_noun_variant", "question": "  helios   ledger   labs  ", "answerable": true, "expected_contains": "Helios Ledger Labs"},
+
+    {"id": "tech_1", "target_doc_id": "rob_doc_resume", "category": "technical_token", "question": "C++", "answerable": true, "expected_contains": "C++"},
+    {"id": "tech_2", "target_doc_id": "rob_doc_resume", "category": "technical_token", "question": "C#", "answerable": true, "expected_contains": "C#"},
+    {"id": "tech_3", "target_doc_id": "rob_doc_resume", "category": "technical_token", "question": "Node.js", "answerable": true, "expected_contains": "Node.js"},
+
+    {"id": "para_1", "target_doc_id": "rob_doc_resume", "category": "paraphrase_synonym", "question": "Where did I intern?", "answerable": true, "expected_contains": "Helios Ledger Labs"},
+    {"id": "para_2", "target_doc_id": "rob_doc_resume", "category": "paraphrase_synonym", "question": "Which company did I work at?", "answerable": true, "expected_contains": "Helios Ledger Labs"},
+    {"id": "para_3", "target_doc_id": "rob_doc_resume", "category": "paraphrase_synonym", "question": "Tell me about my work experience.", "answerable": true, "expected_contains": "Helios Ledger Labs"},
+    {"id": "para_4", "target_doc_id": "rob_doc_resume", "category": "paraphrase_synonym", "question": "work history", "answerable": true, "expected_contains": "Helios Ledger Labs"},
+    {"id": "para_5", "target_doc_id": "rob_doc_resume", "category": "paraphrase_synonym", "question": "professional background", "answerable": true, "expected_contains": "Helios Ledger Labs"},
+    {"id": "para_6", "target_doc_id": "rob_doc_resume", "category": "paraphrase_synonym", "question": "academic background", "answerable": true, "expected_contains": "Northbridge Institute"},
+    {"id": "para_7", "target_doc_id": "rob_doc_resume", "category": "paraphrase_synonym", "question": "Where did I study?", "answerable": true, "expected_contains": "Northbridge Institute"},
+    {"id": "para_8", "target_doc_id": "rob_doc_resume", "category": "paraphrase_synonym", "question": "What tools do I know?", "answerable": true, "expected_contains": "TECHNICAL SKILLS"},
+    {"id": "para_9", "target_doc_id": "rob_doc_resume", "category": "paraphrase_synonym", "question": "technologies", "answerable": true, "expected_contains": "TECHNICAL SKILLS"},
+
+    {"id": "date_1", "target_doc_id": "rob_doc_resume", "category": "date_duration", "question": "What were the dates of my internship?", "answerable": true, "expected_contains": "Jun 2026"},
+    {"id": "date_2", "target_doc_id": "rob_doc_resume", "category": "date_duration", "question": "When did the internship happen?", "answerable": true, "expected_contains": "Jun 2026"},
+    {"id": "date_3", "target_doc_id": "rob_doc_resume", "category": "date_duration", "question": "How long did I work there?", "answerable": true, "expected_contains": "Jun 2026"},
+    {"id": "date_4", "target_doc_id": "rob_doc_resume", "category": "date_duration", "question": "What was the internship duration?", "answerable": true, "expected_contains": "Jun 2026"},
+
+    {"id": "short_1", "target_doc_id": "rob_doc_resume", "category": "short_vague", "question": "intern", "answerable": true, "expected_contains": "Helios Ledger Labs"},
+    {"id": "short_2", "target_doc_id": "rob_doc_resume", "category": "short_vague", "question": "education", "answerable": true, "expected_contains": "Northbridge Institute"},
+    {"id": "short_3", "target_doc_id": "rob_doc_resume", "category": "short_vague", "question": "skills", "answerable": true, "expected_contains": "TECHNICAL SKILLS"},
+    {"id": "short_4", "target_doc_id": "rob_doc_resume", "category": "short_vague", "question": "experience", "answerable": true, "expected_contains": "Helios Ledger Labs"},
+    {"id": "short_5", "target_doc_id": "rob_doc_resume", "category": "short_vague", "question": "Python", "answerable": true, "expected_contains": "Python"},
+
+    {"id": "bnd_1", "target_doc_id": "rob_doc_split", "category": "context_boundary", "question": "work experience", "answerable": true, "expected_contains": "Cobalt Systems"},
+    {"id": "bnd_2", "target_doc_id": "rob_doc_split", "category": "context_boundary", "question": "Cobalt Systems", "answerable": true, "expected_contains": "Cobalt Systems"},
+
+    {"id": "un_1", "target_doc_id": "rob_doc_resume", "category": "unanswerable", "question": "What is my passport number?", "answerable": false, "expected_contains": null},
+    {"id": "un_2", "target_doc_id": "rob_doc_resume", "category": "unanswerable", "question": "What is my driver license expiration date?", "answerable": false, "expected_contains": null},
+    {"id": "un_3", "target_doc_id": "rob_doc_resume", "category": "unanswerable", "question": "Did I work at Acme Quantum Robotics?", "answerable": false, "expected_contains": null},
+    {"id": "un_4", "target_doc_id": "rob_doc_resume", "category": "unanswerable", "question": "What was my salary at Meridian Bank?", "answerable": false, "expected_contains": null},
+    {"id": "un_5", "target_doc_id": "rob_doc_resume", "category": "unanswerable", "question": "When did I finish my PhD dissertation?", "answerable": false, "expected_contains": null},
+    {"id": "un_6", "target_doc_id": "rob_doc_split", "category": "unanswerable", "question": "What is Alex Chen's passport number?", "answerable": false, "expected_contains": null}
+  ]
+}

@@ -1,0 +1,52 @@
+{
+  "phase": "4.2",
+  "description": "Phase 4.2 synthetic robustness evaluation results (after prompt hardening, conservative lexical normalization/synonyms, synonym TF cap, possessive stripping, and full-coverage small-doc floor min(lexical_min_bm25, 0.70)).",
+  "embedding_model": "sentence-transformers/all-MiniLM-L6-v2",
+  "chunk_config": {
+    "chunk_size_chars": 900,
+    "chunk_overlap_chars": 100
+  },
+  "gate": {
+    "dense_threshold": 0.35,
+    "lexical_min_bm25": 1.5,
+    "lexical_min_coverage": 0.5,
+    "full_coverage_min_bm25": 0.7,
+    "rrf_k": 60,
+    "dense_weight": 0.5,
+    "lexical_weight": 0.5
+  },
+  "baseline_phase41_summary": {
+    "case_variant": {"total": 3, "top1_ok": 3, "false_abst": 0, "false_acc": 0, "note": "Retrieval passed; Gemini live check abstained on 'Apex' and 'apex' before prompt hardening."},
+    "proper_noun_variant": {"total": 4, "top1_ok": 4, "false_abst": 0, "false_acc": 0},
+    "technical_token": {"total": 3, "top1_ok": 3, "false_abst": 0, "false_acc": 0},
+    "paraphrase_synonym": {"total": 9, "top1_ok": 6, "false_abst": 7, "false_acc": 0},
+    "date_duration": {"total": 4, "top1_ok": 3, "false_abst": 4, "false_acc": 0},
+    "short_vague": {"total": 5, "top1_ok": 5, "false_abst": 0, "false_acc": 0},
+    "context_boundary": {"total": 2, "top1_ok": 2, "false_abst": 0, "false_acc": 0},
+    "unanswerable": {"total": 6, "top1_ok": 0, "false_abst": 0, "false_acc": 1, "note": "un_6 ('What is Alex Chen's passport number?') passes dense due to name match; expected to be caught by Gemini ABSTAIN."}
+  },
+  "after_phase42_summary": {
+    "case_variant": {"total": 3, "top1_ok": 3, "exp_ok": 3, "false_abst": 0, "false_acc": 0},
+    "proper_noun_variant": {"total": 4, "top1_ok": 4, "exp_ok": 4, "false_abst": 0, "false_acc": 0},
+    "technical_token": {"total": 3, "top1_ok": 3, "exp_ok": 3, "false_abst": 0, "false_acc": 0},
+    "paraphrase_synonym": {"total": 9, "top1_ok": 8, "exp_ok": 4, "false_abst": 5, "false_acc": 0},
+    "date_duration": {"total": 4, "top1_ok": 4, "exp_ok": 1, "false_abst": 3, "false_acc": 0},
+    "short_vague": {"total": 5, "top1_ok": 5, "exp_ok": 5, "false_abst": 0, "false_acc": 0},
+    "context_boundary": {"total": 2, "top1_ok": 2, "exp_ok": 2, "false_abst": 0, "false_acc": 0},
+    "unanswerable": {"total": 6, "top1_ok": 0, "false_abst": 0, "false_acc": 1, "note": "un_6 passes due to exact entity match ('Alex Chen') + dense 0.3515; caught by Gemini ABSTAIN layer."}
+  },
+  "phase3_hybrid_regression": {
+    "hit_at_5": 1.0,
+    "recall_at_5": 1.0,
+    "false_abstentions": 0,
+    "false_acceptances": 0
+  },
+  "phase41_resume_hybrid_regression": {
+    "hit_at_5": 1.0,
+    "recall_at_5": 1.0,
+    "expected_chunk_top1_accuracy": 1.0,
+    "false_abstentions": 1,
+    "false_acceptances": 1,
+    "note": "r04 improved false_abstention -> passed; u_r03 passes retrieval gate due to 'contract'->'contracts' + 'employment' synonym (dense -0.0212); Gemini ABSTAIN layer handles missing salary."
+  }
+}

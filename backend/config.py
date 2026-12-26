@@ -16,6 +16,25 @@ DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 5000
 MIN_JWT_SECRET_LENGTH = 32
 
+# Centralized Gemini & grounded-chat defaults (Phase 4).
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
+DEFAULT_GEMINI_TIMEOUT_SECONDS = 25.0
+MAX_GEMINI_TIMEOUT_SECONDS = 120.0
+# Provisional threshold within Phase 3 synthetic eval range (0.35 - 0.40).
+DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD = 0.35
+# Phase 4.1 hybrid retrieval defaults (BM25+ lexical + weighted RRF fusion).
+DEFAULT_RETRIEVAL_LEXICAL_MIN_BM25 = 1.5
+DEFAULT_RETRIEVAL_LEXICAL_MIN_COVERAGE = 0.5
+DEFAULT_RETRIEVAL_RRF_K = 60
+DEFAULT_RETRIEVAL_DENSE_WEIGHT = 0.5
+DEFAULT_RETRIEVAL_LEXICAL_WEIGHT = 0.5
+DEFAULT_CHAT_TOP_K = 5
+DEFAULT_CHAT_TOP_K_MAX = 8
+DEFAULT_CHAT_MAX_QUESTION_CHARS = 1000
+DEFAULT_CHAT_MAX_EXCERPT_CHARS = 900
+DEFAULT_CHAT_MAX_CONTEXT_CHARS = 4500
+DEFAULT_CHAT_MAX_OUTPUT_TOKENS = 512
+
 
 class ConfigError(ValueError):
     """Raised when required application configuration is missing or invalid."""
@@ -33,6 +52,20 @@ class AppConfig:
     port: int
     debug: bool
     gemini_api_key: str | None
+    gemini_model: str
+    gemini_timeout_seconds: float
+    retrieval_similarity_threshold: float
+    retrieval_lexical_min_bm25: float
+    retrieval_lexical_min_coverage: float
+    retrieval_rrf_k: int
+    retrieval_dense_weight: float
+    retrieval_lexical_weight: float
+    chat_top_k_default: int
+    chat_top_k_max: int
+    chat_max_question_chars: int
+    chat_max_excerpt_chars: int
+    chat_max_context_chars: int
+    chat_max_output_tokens: int
     youtube_api_key: str | None
     google_cse_key: str | None
     google_cse_cx: str | None
@@ -77,6 +110,27 @@ def _parse_positive_int(raw: str | None, default: int, name: str) -> int:
         raise ConfigError(f"{name} must be a positive integer.") from exc
     if value <= 0:
         raise ConfigError(f"{name} must be a positive integer.")
+    return value
+
+
+def _parse_float_range(
+    raw: str | None,
+    default: float,
+    name: str,
+    min_value: float,
+    max_value: float,
+    *,
+    strict_min: bool = False,
+) -> float:
+    if raw is None or not raw.strip():
+        return default
+    try:
+        value = float(raw.strip())
+    except ValueError as exc:
+        raise ConfigError(f"{name} must be a valid number.") from exc
+    if (value <= min_value if strict_min else value < min_value) or value > max_value:
+        cmp_op = ">" if strict_min else ">="
+        raise ConfigError(f"{name} must satisfy {cmp_op} {min_value} and <= {max_value}.")
     return value
 
 
@@ -125,6 +179,96 @@ def load_config(
     port = _parse_positive_int(source.get("PORT"), DEFAULT_PORT, "PORT")
     debug = _parse_bool(source.get("FLASK_DEBUG"), default=False)
 
+    gemini_model = _optional_str(source, "GEMINI_MODEL") or DEFAULT_GEMINI_MODEL
+    gemini_timeout_seconds = _parse_float_range(
+        source.get("GEMINI_TIMEOUT_SECONDS"),
+        DEFAULT_GEMINI_TIMEOUT_SECONDS,
+        "GEMINI_TIMEOUT_SECONDS",
+        min_value=0.0,
+        max_value=MAX_GEMINI_TIMEOUT_SECONDS,
+        strict_min=True,
+    )
+    retrieval_threshold = _parse_float_range(
+        source.get("RETRIEVAL_SIMILARITY_THRESHOLD"),
+        DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD,
+        "RETRIEVAL_SIMILARITY_THRESHOLD",
+        min_value=0.0,
+        max_value=1.0,
+        strict_min=False,
+    )
+    retrieval_lexical_min_bm25 = _parse_float_range(
+        source.get("RETRIEVAL_LEXICAL_MIN_BM25"),
+        DEFAULT_RETRIEVAL_LEXICAL_MIN_BM25,
+        "RETRIEVAL_LEXICAL_MIN_BM25",
+        min_value=0.0,
+        max_value=100.0,
+        strict_min=False,
+    )
+    retrieval_lexical_min_coverage = _parse_float_range(
+        source.get("RETRIEVAL_LEXICAL_MIN_COVERAGE"),
+        DEFAULT_RETRIEVAL_LEXICAL_MIN_COVERAGE,
+        "RETRIEVAL_LEXICAL_MIN_COVERAGE",
+        min_value=0.0,
+        max_value=1.0,
+        strict_min=False,
+    )
+    retrieval_rrf_k = _parse_positive_int(
+        source.get("RETRIEVAL_RRF_K"),
+        DEFAULT_RETRIEVAL_RRF_K,
+        "RETRIEVAL_RRF_K",
+    )
+    retrieval_dense_weight = _parse_float_range(
+        source.get("RETRIEVAL_DENSE_WEIGHT"),
+        DEFAULT_RETRIEVAL_DENSE_WEIGHT,
+        "RETRIEVAL_DENSE_WEIGHT",
+        min_value=0.0,
+        max_value=10.0,
+        strict_min=False,
+    )
+    retrieval_lexical_weight = _parse_float_range(
+        source.get("RETRIEVAL_LEXICAL_WEIGHT"),
+        DEFAULT_RETRIEVAL_LEXICAL_WEIGHT,
+        "RETRIEVAL_LEXICAL_WEIGHT",
+        min_value=0.0,
+        max_value=10.0,
+        strict_min=False,
+    )
+    if retrieval_dense_weight == 0.0 and retrieval_lexical_weight == 0.0:
+        raise ConfigError("At least one of RETRIEVAL_DENSE_WEIGHT or RETRIEVAL_LEXICAL_WEIGHT must be > 0.")
+    chat_top_k_max = _parse_positive_int(
+        source.get("CHAT_TOP_K_MAX"),
+        DEFAULT_CHAT_TOP_K_MAX,
+        "CHAT_TOP_K_MAX",
+    )
+    chat_top_k_default = _parse_positive_int(
+        source.get("CHAT_TOP_K_DEFAULT"),
+        min(DEFAULT_CHAT_TOP_K, chat_top_k_max),
+        "CHAT_TOP_K_DEFAULT",
+    )
+    if chat_top_k_default > chat_top_k_max:
+        raise ConfigError("CHAT_TOP_K_DEFAULT must not exceed CHAT_TOP_K_MAX.")
+
+    chat_max_question_chars = _parse_positive_int(
+        source.get("CHAT_MAX_QUESTION_CHARS"),
+        DEFAULT_CHAT_MAX_QUESTION_CHARS,
+        "CHAT_MAX_QUESTION_CHARS",
+    )
+    chat_max_excerpt_chars = _parse_positive_int(
+        source.get("CHAT_MAX_EXCERPT_CHARS"),
+        DEFAULT_CHAT_MAX_EXCERPT_CHARS,
+        "CHAT_MAX_EXCERPT_CHARS",
+    )
+    chat_max_context_chars = _parse_positive_int(
+        source.get("CHAT_MAX_CONTEXT_CHARS"),
+        DEFAULT_CHAT_MAX_CONTEXT_CHARS,
+        "CHAT_MAX_CONTEXT_CHARS",
+    )
+    chat_max_output_tokens = _parse_positive_int(
+        source.get("CHAT_MAX_OUTPUT_TOKENS"),
+        DEFAULT_CHAT_MAX_OUTPUT_TOKENS,
+        "CHAT_MAX_OUTPUT_TOKENS",
+    )
+
     return AppConfig(
         jwt_secret=jwt_secret,
         jwt_access_token_expires=timedelta(seconds=jwt_expires_seconds),
@@ -136,6 +280,20 @@ def load_config(
         port=port,
         debug=debug,
         gemini_api_key=_optional_str(source, "GEMINI_API_KEY"),
+        gemini_model=gemini_model,
+        gemini_timeout_seconds=gemini_timeout_seconds,
+        retrieval_similarity_threshold=retrieval_threshold,
+        retrieval_lexical_min_bm25=retrieval_lexical_min_bm25,
+        retrieval_lexical_min_coverage=retrieval_lexical_min_coverage,
+        retrieval_rrf_k=retrieval_rrf_k,
+        retrieval_dense_weight=retrieval_dense_weight,
+        retrieval_lexical_weight=retrieval_lexical_weight,
+        chat_top_k_default=chat_top_k_default,
+        chat_top_k_max=chat_top_k_max,
+        chat_max_question_chars=chat_max_question_chars,
+        chat_max_excerpt_chars=chat_max_excerpt_chars,
+        chat_max_context_chars=chat_max_context_chars,
+        chat_max_output_tokens=chat_max_output_tokens,
         youtube_api_key=_optional_str(source, "YOUTUBE_API_KEY"),
         google_cse_key=_optional_str(source, "GOOGLE_CSE_KEY"),
         google_cse_cx=_optional_str(source, "GOOGLE_CSE_CX"),

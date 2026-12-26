@@ -10,11 +10,11 @@ from flask_jwt_extended import (
     get_jwt_identity,
     jwt_required,
 )
-import google.generativeai as genai
 import requests
 from werkzeug.exceptions import RequestEntityTooLarge
 
 from auth_service import GoogleAuthError, verify_google_id_token
+from chat_service import ChatServiceError, answer_document_question
 from config import AppConfig, load_config
 from db import (
     close_db,
@@ -31,8 +31,8 @@ from document_service import (
     ingest_pdf_document,
     serialize_public_document,
 )
+from gemini_client import GeminiClient
 
-MODEL_NAME = "gemini-2.5-flash"
 # Outer multipart limit slightly above 10 MB PDF cap to account for form boundaries.
 MAX_REQUEST_CONTENT_LENGTH = 11 * 1024 * 1024
 
@@ -54,12 +54,18 @@ def _public_user_profile(user: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _get_gemini_model():
-    api_key = current_app.config.get("GEMINI_API_KEY")
-    if not api_key:
-        return None
-    genai.configure(api_key=api_key)
-    return genai.GenerativeModel(MODEL_NAME)
+def _get_gemini_client(app: Flask):
+    client = app.config.get("GEMINI_CLIENT")
+    if client is not None:
+        return client
+    client = GeminiClient(
+        api_key=app.config.get("GEMINI_API_KEY"),
+        model=app.config["GEMINI_MODEL"],
+        timeout_seconds=app.config["GEMINI_TIMEOUT_SECONDS"],
+        max_output_tokens=app.config["CHAT_MAX_OUTPUT_TOKENS"],
+    )
+    app.config["GEMINI_CLIENT"] = client
+    return client
 
 
 def youtube_search(q, api_key, n=5):
@@ -182,6 +188,20 @@ def create_app(
     app.config["CORS_ORIGINS"] = list(cfg.cors_origins)
     app.config["DEBUG"] = cfg.debug
     app.config["GEMINI_API_KEY"] = cfg.gemini_api_key
+    app.config["GEMINI_MODEL"] = cfg.gemini_model
+    app.config["GEMINI_TIMEOUT_SECONDS"] = cfg.gemini_timeout_seconds
+    app.config["RETRIEVAL_SIMILARITY_THRESHOLD"] = cfg.retrieval_similarity_threshold
+    app.config["RETRIEVAL_LEXICAL_MIN_BM25"] = cfg.retrieval_lexical_min_bm25
+    app.config["RETRIEVAL_LEXICAL_MIN_COVERAGE"] = cfg.retrieval_lexical_min_coverage
+    app.config["RETRIEVAL_RRF_K"] = cfg.retrieval_rrf_k
+    app.config["RETRIEVAL_DENSE_WEIGHT"] = cfg.retrieval_dense_weight
+    app.config["RETRIEVAL_LEXICAL_WEIGHT"] = cfg.retrieval_lexical_weight
+    app.config["CHAT_TOP_K_DEFAULT"] = cfg.chat_top_k_default
+    app.config["CHAT_TOP_K_MAX"] = cfg.chat_top_k_max
+    app.config["CHAT_MAX_QUESTION_CHARS"] = cfg.chat_max_question_chars
+    app.config["CHAT_MAX_EXCERPT_CHARS"] = cfg.chat_max_excerpt_chars
+    app.config["CHAT_MAX_CONTEXT_CHARS"] = cfg.chat_max_context_chars
+    app.config["CHAT_MAX_OUTPUT_TOKENS"] = cfg.chat_max_output_tokens
     app.config["YOUTUBE_API_KEY"] = cfg.youtube_api_key
     app.config["GOOGLE_CSE_KEY"] = cfg.google_cse_key
     app.config["GOOGLE_CSE_CX"] = cfg.google_cse_cx
@@ -347,6 +367,71 @@ def create_app(
             return _error_response(err.code, err.message, err.status_code)
 
         return _success_response({"deleted": True, "id": document_id}, 200)
+
+    # ---------- Single-Document Grounded Chat (Phase 4) ----------
+    @app.route("/documents/<document_id>/chat", methods=["POST"])
+    @jwt_required()
+    def chat_with_document(document_id: str):
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return _error_response("INVALID_REQUEST", "A JSON request body is required.", 400)
+
+        raw_question = data.get("question")
+        if not isinstance(raw_question, str):
+            return _error_response("INVALID_QUESTION", "Please provide a valid question.", 400)
+        question = raw_question.strip()
+        if not question:
+            return _error_response("INVALID_QUESTION", "Question must not be empty.", 400)
+        max_q_len = int(app.config["CHAT_MAX_QUESTION_CHARS"])
+        if len(question) > max_q_len:
+            return _error_response(
+                "INVALID_QUESTION",
+                f"Question must not exceed {max_q_len} characters.",
+                400,
+            )
+
+        raw_top_k = data.get("top_k")
+        max_k = int(app.config["CHAT_TOP_K_MAX"])
+        if raw_top_k is None:
+            top_k = int(app.config["CHAT_TOP_K_DEFAULT"])
+        elif isinstance(raw_top_k, bool) or not isinstance(raw_top_k, int):
+            return _error_response("INVALID_TOP_K", f"top_k must be an integer between 1 and {max_k}.", 400)
+        elif raw_top_k < 1 or raw_top_k > max_k:
+            return _error_response("INVALID_TOP_K", f"top_k must be between 1 and {max_k}.", 400)
+        else:
+            top_k = raw_top_k
+
+        owner_google_sub = get_jwt_identity()
+        embedder = _get_embedder(app)
+        if embedder is None:
+            return _error_response(
+                "INDEX_UNAVAILABLE",
+                "Search indexing is not available on this server.",
+                503,
+            )
+        try:
+            payload = answer_document_question(
+                owner_google_sub=owner_google_sub,
+                document_id=document_id,
+                question=question,
+                top_k=top_k,
+                data_dir=Path(app.config["DATA_DIR"]),
+                embedder=embedder,
+                gemini_client=_get_gemini_client(app),
+                similarity_threshold=float(app.config["RETRIEVAL_SIMILARITY_THRESHOLD"]),
+                max_excerpt_chars=int(app.config["CHAT_MAX_EXCERPT_CHARS"]),
+                max_context_chars=int(app.config["CHAT_MAX_CONTEXT_CHARS"]),
+                chunk_config=app.config.get("CHUNK_CONFIG"),
+                lexical_min_bm25=float(app.config["RETRIEVAL_LEXICAL_MIN_BM25"]),
+                lexical_min_coverage=float(app.config["RETRIEVAL_LEXICAL_MIN_COVERAGE"]),
+                rrf_k=int(app.config["RETRIEVAL_RRF_K"]),
+                dense_weight=float(app.config["RETRIEVAL_DENSE_WEIGHT"]),
+                lexical_weight=float(app.config["RETRIEVAL_LEXICAL_WEIGHT"]),
+            )
+        except ChatServiceError as err:
+            return _error_response(err.code, err.message, err.status_code)
+
+        return _success_response(payload, 200)
 
     # ---------- Deprecated Legacy Endpoints ----------
     @app.route("/upload_pdf", methods=["POST"])

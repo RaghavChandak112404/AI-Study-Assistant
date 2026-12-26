@@ -1,0 +1,188 @@
+{
+  "phase": "4.3",
+  "description": "Phase 4.3 calibrated 4-clause evidence gate with split direct-vs-synonym IDF/coverage and size-invariant norm_direct_bm25 across combined 74-query synthetic suite (rob_36 + p3_26 + p41_12).",
+  "gate_formula": {
+    "clause_1_dense": "dense_score >= 0.35",
+    "clause_2_direct_bm25": "direct_bm25_score >= 1.5 AND direct_coverage >= 0.50",
+    "clause_3_full_direct_norm": "direct_coverage >= 0.999 AND norm_direct_bm25 >= 0.70",
+    "clause_4_corrob_direct_dense": "direct_coverage >= 0.50 AND norm_direct_bm25 >= 0.70 AND dense_score >= 0.15",
+    "clause_5_corrob_syn_dense": "expanded_coverage >= 0.999 AND norm_synonym_bm25 >= 0.18 AND dense_score >= 0.18",
+    "idf_ceiling": "log((N - 0.5) / 1.5 + 1.0)",
+    "synonym_weight": 0.5
+  },
+  "phase42_baseline_74q": {
+    "answerable_total": 56,
+    "answerable_accepted": 47,
+    "false_abstentions": 9,
+    "false_abstention_rate": 0.1607,
+    "unanswerable_total": 18,
+    "gate_false_acceptances": 2,
+    "gate_false_acceptance_rate": 0.1111,
+    "gate_false_acceptance_ids": [
+      "un_6",
+      "u_r03"
+    ]
+  },
+  "phase43_after_74q": {
+    "answerable_total": 56,
+    "answerable_accepted": 51,
+    "false_abstentions": 5,
+    "false_abstention_rate": 0.0893,
+    "unanswerable_total": 18,
+    "gate_false_acceptances": 1,
+    "gate_false_acceptance_rate": 0.0556,
+    "gate_false_acceptance_ids": [
+      "un_6"
+    ],
+    "gemini_calls_avoided_unanswerable": 17
+  },
+  "by_category": {
+    "case_variant": {
+      "ans": 3,
+      "ok": 3,
+      "fa": 0,
+      "un": 0,
+      "facc": 0
+    },
+    "proper_noun_variant": {
+      "ans": 4,
+      "ok": 4,
+      "fa": 0,
+      "un": 0,
+      "facc": 0
+    },
+    "technical_token": {
+      "ans": 3,
+      "ok": 3,
+      "fa": 0,
+      "un": 0,
+      "facc": 0
+    },
+    "paraphrase_synonym": {
+      "ans": 9,
+      "ok": 6,
+      "fa": 3,
+      "un": 0,
+      "facc": 0
+    },
+    "date_duration": {
+      "ans": 4,
+      "ok": 3,
+      "fa": 1,
+      "un": 0,
+      "facc": 0
+    },
+    "short_vague": {
+      "ans": 5,
+      "ok": 5,
+      "fa": 0,
+      "un": 0,
+      "facc": 0
+    },
+    "context_boundary": {
+      "ans": 2,
+      "ok": 2,
+      "fa": 0,
+      "un": 0,
+      "facc": 0
+    },
+    "unanswerable": {
+      "ans": 0,
+      "ok": 0,
+      "fa": 0,
+      "un": 17,
+      "facc": 1
+    },
+    "direct_factual": {
+      "ans": 8,
+      "ok": 8,
+      "fa": 0,
+      "un": 0,
+      "facc": 0
+    },
+    "confusable_metric": {
+      "ans": 1,
+      "ok": 1,
+      "fa": 0,
+      "un": 0,
+      "facc": 0
+    },
+    "discrimination": {
+      "ans": 4,
+      "ok": 4,
+      "fa": 0,
+      "un": 0,
+      "facc": 0
+    },
+    "paraphrase": {
+      "ans": 3,
+      "ok": 3,
+      "fa": 0,
+      "un": 0,
+      "facc": 0
+    },
+    "multi_page": {
+      "ans": 1,
+      "ok": 1,
+      "fa": 0,
+      "un": 0,
+      "facc": 0
+    },
+    "confusable_term": {
+      "ans": 3,
+      "ok": 3,
+      "fa": 0,
+      "un": 0,
+      "facc": 0
+    },
+    "regression_natural": {
+      "ans": 1,
+      "ok": 1,
+      "fa": 0,
+      "un": 0,
+      "facc": 0
+    },
+    "regression_short_lexical": {
+      "ans": 1,
+      "ok": 1,
+      "fa": 0,
+      "un": 0,
+      "facc": 0
+    },
+    "regression_proper_noun": {
+      "ans": 1,
+      "ok": 1,
+      "fa": 0,
+      "un": 0,
+      "facc": 0
+    },
+    "semantic_education": {
+      "ans": 1,
+      "ok": 0,
+      "fa": 1,
+      "un": 0,
+      "facc": 0
+    },
+    "semantic_project": {
+      "ans": 1,
+      "ok": 1,
+      "fa": 0,
+      "un": 0,
+      "facc": 0
+    },
+    "semantic_paraphrase": {
+      "ans": 1,
+      "ok": 1,
+      "fa": 0,
+      "un": 0,
+      "facc": 0
+    },
+    "regression_unanswerable": {
+      "ans": 0,
+      "ok": 0,
+      "fa": 0,
+      "un": 1,
+      "facc": 0
+    }
+  }
+}
