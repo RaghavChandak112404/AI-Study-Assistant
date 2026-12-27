@@ -79,13 +79,21 @@ class GeminiClient:
                 )
         return self._client
 
-    def generate_grounded_answer(self, system_instruction: str, user_content: str) -> str:
+    def generate_grounded_answer(
+        self,
+        system_instruction: str,
+        user_content: str,
+        *,
+        max_output_tokens: int | None = None,
+        temperature: float | None = None,
+    ) -> str:
         """Generate a bounded text response using separate system instruction and user content."""
         client = self._ensure_client()
+        token_limit = self.max_output_tokens if max_output_tokens is None else int(max_output_tokens)
         cfg = types.GenerateContentConfig(
             system_instruction=system_instruction,
-            max_output_tokens=self.max_output_tokens,
-            temperature=0.1,
+            max_output_tokens=token_limit,
+            temperature=0.1 if temperature is None else float(temperature),
         )
 
         try:

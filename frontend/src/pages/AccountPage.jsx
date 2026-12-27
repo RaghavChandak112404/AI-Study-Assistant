@@ -135,7 +135,7 @@ export default function AccountPage({
             <div className="account-detail-row">
               <dt className="account-detail-label">Chat History</dt>
               <dd className="account-detail-value" style={{ margin: 0 }}>
-                In-session only (not persisted across refreshes)
+                Saved per document (clear anytime in AI Workspace)
               </dd>
             </div>
           </dl>

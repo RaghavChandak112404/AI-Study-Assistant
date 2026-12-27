@@ -3,12 +3,15 @@ import json
 from pathlib import Path
 import sqlite3
 from typing import Any
+import uuid
 
 from flask import current_app, g
 
 
 VALID_DOCUMENT_STATUSES = frozenset({"uploading", "processing", "ready", "failed", "deleting"})
 VALID_INDEX_STATUSES = frozenset({"pending", "indexing", "ready", "failed"})
+VALID_CHAT_ROLES = frozenset({"user", "assistant"})
+VALID_CHAT_STATUSES = frozenset({"ok", "grounded", "abstained", "general_explanation", "error"})
 
 
 def _utc_now_iso() -> str:
@@ -188,6 +191,68 @@ def init_db() -> None:
             """
         )
         db.execute("CREATE INDEX IF NOT EXISTS idx_chunks_document ON chunks(document_id);")
+
+        # Additive persistent per-user, per-document chat history tables (non-destructive).
+        db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS chat_conversations (
+                id TEXT PRIMARY KEY,
+                owner_google_sub TEXT NOT NULL,
+                document_id TEXT NOT NULL,
+                last_mode TEXT,
+                last_topic TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE (owner_google_sub, document_id),
+                FOREIGN KEY (owner_google_sub) REFERENCES users(google_sub) ON DELETE CASCADE,
+                FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE
+            );
+            """
+        )
+        db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_chat_conversations_owner_doc "
+            "ON chat_conversations(owner_google_sub, document_id);"
+        )
+
+        db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS chat_messages (
+                id TEXT PRIMARY KEY,
+                conversation_id TEXT NOT NULL,
+                owner_google_sub TEXT NOT NULL,
+                document_id TEXT NOT NULL,
+                role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+                content TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'ok' CHECK (
+                    status IN ('ok', 'grounded', 'abstained', 'general_explanation', 'error')
+                ),
+                mode TEXT,
+                resolved_mode TEXT,
+                citations_json TEXT NOT NULL DEFAULT '[]',
+                coverage_json TEXT,
+                client_request_id TEXT,
+                error_code TEXT,
+                seq INTEGER NOT NULL CHECK (seq >= 1),
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (conversation_id) REFERENCES chat_conversations(id) ON DELETE CASCADE,
+                FOREIGN KEY (owner_google_sub) REFERENCES users(google_sub) ON DELETE CASCADE,
+                FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE
+            );
+            """
+        )
+        db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_chat_messages_conv_seq "
+            "ON chat_messages(conversation_id, seq);"
+        )
+        db.execute(
+            "CREATE INDEX IF NOT EXISTS idx_chat_messages_owner_doc "
+            "ON chat_messages(owner_google_sub, document_id);"
+        )
+        db.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_chat_messages_idempotency "
+            "ON chat_messages(conversation_id, role, client_request_id) "
+            "WHERE client_request_id IS NOT NULL;"
+        )
 
 
 def get_user_by_sub(google_sub: str) -> dict[str, Any] | None:
@@ -601,3 +666,352 @@ def clear_document_chunks_and_index_state(
                 owner_google_sub,
             ),
         )
+
+
+# ---------- Persistent Per-Document Chat History Helpers (all owner-scoped) ----------
+
+def _row_to_chat_message(row: sqlite3.Row) -> dict[str, Any]:
+    try:
+        citations = json.loads(row["citations_json"] or "[]")
+        if not isinstance(citations, list):
+            citations = []
+    except (ValueError, TypeError):
+        citations = []
+
+    coverage = None
+    if row["coverage_json"]:
+        try:
+            parsed_cov = json.loads(row["coverage_json"])
+            if isinstance(parsed_cov, dict):
+                coverage = parsed_cov
+        except (ValueError, TypeError):
+            coverage = None
+
+    return {
+        "id": row["id"],
+        "conversation_id": row["conversation_id"],
+        "document_id": row["document_id"],
+        "role": row["role"],
+        "content": row["content"],
+        "status": row["status"],
+        "mode": row["mode"],
+        "resolved_mode": row["resolved_mode"],
+        "citations": citations,
+        "coverage": coverage,
+        "error_code": row["error_code"],
+        "seq": row["seq"],
+        "created_at": row["created_at"],
+    }
+
+
+def get_or_create_chat_conversation(
+    owner_google_sub: str,
+    document_id: str,
+) -> dict[str, Any]:
+    """Return the owner-scoped conversation row for a document, creating it if absent."""
+    db = get_db()
+    now = _utc_now_iso()
+    with db:
+        owned = db.execute(
+            "SELECT id FROM documents WHERE id = ? AND owner_google_sub = ?",
+            (document_id, owner_google_sub),
+        ).fetchone()
+        if owned is None:
+            raise sqlite3.IntegrityError("Owned document not found for chat conversation.")
+
+        row = db.execute(
+            """
+            SELECT id, owner_google_sub, document_id, last_mode, last_topic, created_at, updated_at
+            FROM chat_conversations
+            WHERE owner_google_sub = ? AND document_id = ?
+            """,
+            (owner_google_sub, document_id),
+        ).fetchone()
+        if row is not None:
+            return dict(row)
+
+        conv_id = str(uuid.uuid4())
+        db.execute(
+            """
+            INSERT INTO chat_conversations (
+                id, owner_google_sub, document_id, last_mode, last_topic, created_at, updated_at
+            )
+            VALUES (?, ?, ?, NULL, NULL, ?, ?)
+            """,
+            (conv_id, owner_google_sub, document_id, now, now),
+        )
+        created = db.execute(
+            """
+            SELECT id, owner_google_sub, document_id, last_mode, last_topic, created_at, updated_at
+            FROM chat_conversations
+            WHERE id = ? AND owner_google_sub = ?
+            """,
+            (conv_id, owner_google_sub),
+        ).fetchone()
+    return dict(created)
+
+
+def get_chat_conversation_by_owner(
+    owner_google_sub: str,
+    document_id: str,
+) -> dict[str, Any] | None:
+    db = get_db()
+    row = db.execute(
+        """
+        SELECT id, owner_google_sub, document_id, last_mode, last_topic, created_at, updated_at
+        FROM chat_conversations
+        WHERE owner_google_sub = ? AND document_id = ?
+        """,
+        (owner_google_sub, document_id),
+    ).fetchone()
+    return dict(row) if row is not None else None
+
+
+def find_chat_message_by_request_id(
+    owner_google_sub: str,
+    document_id: str,
+    role: str,
+    client_request_id: str,
+) -> dict[str, Any] | None:
+    if role not in VALID_CHAT_ROLES or not client_request_id:
+        return None
+    db = get_db()
+    row = db.execute(
+        """
+        SELECT *
+        FROM chat_messages
+        WHERE owner_google_sub = ?
+          AND document_id = ?
+          AND role = ?
+          AND client_request_id = ?
+        """,
+        (owner_google_sub, document_id, role, client_request_id),
+    ).fetchone()
+    return _row_to_chat_message(row) if row is not None else None
+
+
+def append_chat_message(
+    *,
+    conversation_id: str,
+    owner_google_sub: str,
+    document_id: str,
+    role: str,
+    content: str,
+    status: str = "ok",
+    mode: str | None = None,
+    resolved_mode: str | None = None,
+    citations: list[dict[str, Any]] | None = None,
+    coverage: dict[str, Any] | None = None,
+    client_request_id: str | None = None,
+    error_code: str | None = None,
+    update_conversation_mode: bool = False,
+    last_topic: str | None = None,
+    max_messages: int | None = None,
+) -> dict[str, Any]:
+    """Append an owner-scoped chat message transactionally with monotonic sequence."""
+    if role not in VALID_CHAT_ROLES:
+        raise ValueError("Invalid chat message role.")
+    if status not in VALID_CHAT_STATUSES:
+        raise ValueError("Invalid chat message status.")
+
+    db = get_db()
+    now = _utc_now_iso()
+    msg_id = str(uuid.uuid4())
+    citations_json = json.dumps(citations or [])
+    coverage_json = json.dumps(coverage) if coverage is not None else None
+
+    with db:
+        conv = db.execute(
+            """
+            SELECT id FROM chat_conversations
+            WHERE id = ? AND owner_google_sub = ? AND document_id = ?
+            """,
+            (conversation_id, owner_google_sub, document_id),
+        ).fetchone()
+        if conv is None:
+            raise sqlite3.IntegrityError("Owned chat conversation not found.")
+
+        next_seq_row = db.execute(
+            "SELECT COALESCE(MAX(seq), 0) + 1 FROM chat_messages WHERE conversation_id = ?",
+            (conversation_id,),
+        ).fetchone()
+        seq = int(next_seq_row[0])
+
+        db.execute(
+            """
+            INSERT INTO chat_messages (
+                id, conversation_id, owner_google_sub, document_id,
+                role, content, status, mode, resolved_mode,
+                citations_json, coverage_json, client_request_id,
+                error_code, seq, created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                msg_id,
+                conversation_id,
+                owner_google_sub,
+                document_id,
+                role,
+                content,
+                status,
+                mode,
+                resolved_mode,
+                citations_json,
+                coverage_json,
+                client_request_id,
+                error_code,
+                seq,
+                now,
+            ),
+        )
+
+        # Enforce bounded conversation size by pruning oldest messages when over cap.
+        if max_messages is not None and max_messages > 0:
+            count_row = db.execute(
+                "SELECT COUNT(*) FROM chat_messages WHERE conversation_id = ?",
+                (conversation_id,),
+            ).fetchone()
+            total = int(count_row[0])
+            if total > max_messages:
+                excess = total - max_messages
+                db.execute(
+                    """
+                    DELETE FROM chat_messages
+                    WHERE id IN (
+                        SELECT id FROM chat_messages
+                        WHERE conversation_id = ?
+                        ORDER BY seq ASC
+                        LIMIT ?
+                    )
+                    """,
+                    (conversation_id, excess),
+                )
+
+        if update_conversation_mode:
+            db.execute(
+                """
+                UPDATE chat_conversations
+                SET last_mode = ?, last_topic = COALESCE(?, last_topic), updated_at = ?
+                WHERE id = ? AND owner_google_sub = ?
+                """,
+                (resolved_mode or mode, last_topic, now, conversation_id, owner_google_sub),
+            )
+        else:
+            db.execute(
+                "UPDATE chat_conversations SET updated_at = ? WHERE id = ? AND owner_google_sub = ?",
+                (now, conversation_id, owner_google_sub),
+            )
+
+        row = db.execute(
+            "SELECT * FROM chat_messages WHERE id = ?",
+            (msg_id,),
+        ).fetchone()
+    return _row_to_chat_message(row)
+
+
+def list_chat_messages_by_owner(
+    owner_google_sub: str,
+    document_id: str,
+    *,
+    limit: int = 50,
+    before_seq: int | None = None,
+) -> dict[str, Any]:
+    """Return paginated messages (oldest->newest in page) strictly for owner+document."""
+    db = get_db()
+    conv = get_chat_conversation_by_owner(owner_google_sub, document_id)
+    if conv is None:
+        return {
+            "conversation": None,
+            "messages": [],
+            "has_more": False,
+            "next_before_seq": None,
+        }
+
+    fetch_limit = max(1, int(limit)) + 1
+    if before_seq is not None:
+        rows = db.execute(
+            """
+            SELECT *
+            FROM chat_messages
+            WHERE conversation_id = ? AND owner_google_sub = ? AND document_id = ? AND seq < ?
+            ORDER BY seq DESC
+            LIMIT ?
+            """,
+            (conv["id"], owner_google_sub, document_id, int(before_seq), fetch_limit),
+        ).fetchall()
+    else:
+        rows = db.execute(
+            """
+            SELECT *
+            FROM chat_messages
+            WHERE conversation_id = ? AND owner_google_sub = ? AND document_id = ?
+            ORDER BY seq DESC
+            LIMIT ?
+            """,
+            (conv["id"], owner_google_sub, document_id, fetch_limit),
+        ).fetchall()
+
+    has_more = len(rows) > limit
+    trimmed = list(reversed(rows[:limit]))
+    messages = [_row_to_chat_message(r) for r in trimmed]
+    next_before_seq = messages[0]["seq"] if has_more and messages else None
+
+    return {
+        "conversation": {
+            "id": conv["id"],
+            "document_id": conv["document_id"],
+            "last_mode": conv["last_mode"],
+            "last_topic": conv["last_topic"],
+            "created_at": conv["created_at"],
+            "updated_at": conv["updated_at"],
+        },
+        "messages": messages,
+        "has_more": has_more,
+        "next_before_seq": next_before_seq,
+    }
+
+
+def get_recent_chat_context_messages(
+    owner_google_sub: str,
+    document_id: str,
+    *,
+    limit: int = 6,
+) -> list[dict[str, Any]]:
+    """Return recent valid (non-error) conversation messages in chronological order."""
+    db = get_db()
+    rows = db.execute(
+        """
+        SELECT *
+        FROM chat_messages
+        WHERE owner_google_sub = ?
+          AND document_id = ?
+          AND status != 'error'
+        ORDER BY seq DESC
+        LIMIT ?
+        """,
+        (owner_google_sub, document_id, max(1, int(limit))),
+    ).fetchall()
+    return [_row_to_chat_message(r) for r in reversed(rows)]
+
+
+def clear_chat_history_by_owner(
+    owner_google_sub: str,
+    document_id: str,
+) -> int:
+    """Delete ONLY this owner's conversation and messages for the given document."""
+    db = get_db()
+    with db:
+        msg_count_row = db.execute(
+            """
+            SELECT COUNT(*) FROM chat_messages
+            WHERE owner_google_sub = ? AND document_id = ?
+            """,
+            (owner_google_sub, document_id),
+        ).fetchone()
+        deleted_messages = int(msg_count_row[0]) if msg_count_row is not None else 0
+        db.execute(
+            "DELETE FROM chat_conversations WHERE owner_google_sub = ? AND document_id = ?",
+            (owner_google_sub, document_id),
+        )
+    return deleted_messages

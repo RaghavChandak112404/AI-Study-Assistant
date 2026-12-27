@@ -4,6 +4,7 @@ import {
   AlertCircle,
   ArrowRight,
   CheckCircle2,
+  Download,
   FileText,
   FolderOpen,
   Loader2,
@@ -54,6 +55,23 @@ function getBadgeProps(info) {
   return { tone: "warning", label: info.statusLabel };
 }
 
+function parseDownloadFilename(contentDisposition, fallback) {
+  if (typeof contentDisposition !== "string" || !contentDisposition) return fallback;
+  const utfMatch = contentDisposition.match(/filename\*=UTF-8''([^;]+)/i);
+  if (utfMatch && utfMatch[1]) {
+    try {
+      return decodeURIComponent(utfMatch[1].trim().replace(/^["']|["']$/g, ""));
+    } catch {
+      // fall through
+    }
+  }
+  const plainMatch = contentDisposition.match(/filename="?([^";]+)"?/i);
+  if (plainMatch && plainMatch[1]) {
+    return plainMatch[1].trim();
+  }
+  return fallback;
+}
+
 export default function LibraryPage() {
   const nav = useNavigate();
   const fileInputRef = useRef(null);
@@ -65,6 +83,7 @@ export default function LibraryPage() {
   const [statusNotice, setStatusNotice] = useState("");
   const [confirmDeleteId, setConfirmDeleteId] = useState(null);
   const [busyId, setBusyId] = useState(null);
+  const [downloadingId, setDownloadingId] = useState(null);
 
   const [searchQuery, setSearchQuery] = useState("");
   const [readinessFilter, setReadinessFilter] = useState("all");
@@ -182,6 +201,54 @@ export default function LibraryPage() {
       if (!mountedRef.current) return;
       setUploadError(extractApiError(err, "Upload failed. Please try again."));
       setUploadStage("error");
+    }
+  };
+
+  const handleDownload = async (doc) => {
+    if (downloadingId || busyId === doc.id) return;
+    setDownloadingId(doc.id);
+    setError("");
+    setStatusNotice("");
+    try {
+      const response = await api.get(`/documents/${doc.id}/download`, {
+        responseType: "blob",
+      });
+      if (!mountedRef.current) return;
+      const blob = new Blob([response.data], { type: "application/pdf" });
+      const filename = parseDownloadFilename(
+        response.headers?.["content-disposition"],
+        doc.filename || "document.pdf"
+      );
+      const url = window.URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => window.URL.revokeObjectURL(url), 1000);
+      setStatusNotice(`Downloaded "${filename}".`);
+    } catch (err) {
+      if (!mountedRef.current) return;
+      let msg = "Unable to download this PDF. Please try again.";
+      const data = err?.response?.data;
+      if (data instanceof Blob) {
+        try {
+          const text = await data.text();
+          const parsed = JSON.parse(text);
+          if (parsed?.error?.message) msg = parsed.error.message;
+        } catch {
+          // keep fallback message
+        }
+      } else {
+        msg = extractApiError(err, msg);
+      }
+      setError(msg);
+      if (err?.response?.status === 404) {
+        await fetchDocuments();
+      }
+    } finally {
+      if (mountedRef.current) setDownloadingId(null);
     }
   };
 
@@ -628,6 +695,28 @@ export default function LibraryPage() {
                     >
                       <span>Ask AI</span>
                       <ArrowRight size={13} aria-hidden="true" />
+                    </button>
+                  )}
+
+                  {doc.status === "ready" && (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={isDeleting || Boolean(downloadingId)}
+                      aria-label={`Download ${doc.filename}`}
+                      onClick={() => handleDownload(doc)}
+                    >
+                      {downloadingId === doc.id ? (
+                        <>
+                          <Loader2 size={13} className="spin" aria-hidden="true" />
+                          <span>Downloading</span>
+                        </>
+                      ) : (
+                        <>
+                          <Download size={13} aria-hidden="true" />
+                          <span>Download</span>
+                        </>
+                      )}
                     </button>
                   )}
 

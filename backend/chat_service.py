@@ -1,14 +1,34 @@
+import inspect
+import logging
 from pathlib import Path
 import re
 from typing import Any
 
-from db import get_chunks_for_document_and_owner, get_document_by_id_and_owner
+from db import (
+    append_chat_message,
+    find_chat_message_by_request_id,
+    get_chunks_for_document_and_owner,
+    get_document_by_id_and_owner,
+    get_or_create_chat_conversation,
+    get_recent_chat_context_messages,
+)
 from document_service import DocumentServiceError
 from gemini_client import GeminiClientError
 from retrieval.chunker import ChunkConfig
 from retrieval.embedder import BaseEmbedder
 from retrieval.index_store import IndexRebuildRequiredError
 from retrieval.search import search as retrieval_search
+from study_modes import (
+    MODE_FACTUAL_QA,
+    STUDY_BROAD_MODES,
+    build_study_system_instruction,
+    build_study_user_prompt,
+    classify_intent,
+    format_history_block,
+    select_broad_document_chunks,
+)
+
+logger = logging.getLogger(__name__)
 
 ABSTENTION_MESSAGE = "I could not find sufficient information to answer that question in this document."
 
@@ -352,6 +372,194 @@ def validate_answer_and_citations(
     return sanitized_answer, True, False, citations
 
 
+def _call_gemini(
+    gemini_client: Any,
+    *,
+    system_instruction: str,
+    user_content: str,
+    max_output_tokens: int | None = None,
+) -> str:
+    """Invoke GeminiClient, keeping compatibility with legacy 2-arg test fakes."""
+    if max_output_tokens is not None:
+        try:
+            sig = inspect.signature(gemini_client.generate_grounded_answer)
+            if "max_output_tokens" in sig.parameters or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+            ):
+                return gemini_client.generate_grounded_answer(
+                    system_instruction=system_instruction,
+                    user_content=user_content,
+                    max_output_tokens=max_output_tokens,
+                )
+        except (TypeError, ValueError):
+            pass
+    return gemini_client.generate_grounded_answer(
+        system_instruction=system_instruction,
+        user_content=user_content,
+    )
+
+
+def _format_chunks_as_sources(
+    chunks: list[dict[str, Any]],
+    max_excerpt_chars: int,
+) -> tuple[list[dict[str, Any]], str]:
+    """Assign deterministic [C1..Cn] IDs and build escaped <source> blocks with full provenance."""
+    supplied: list[dict[str, Any]] = []
+    blocks: list[str] = []
+    for item in chunks:
+        excerpt = (item.get("text") or "").strip()
+        if not excerpt:
+            continue
+        if len(excerpt) > max_excerpt_chars:
+            excerpt = excerpt[:max_excerpt_chars].rstrip()
+        cid = f"C{len(supplied) + 1}"
+        score_raw = item.get("dense_score", item.get("score"))
+        supplied.append(
+            {
+                "citation_id": cid,
+                "chunk_id": item["chunk_id"],
+                "document_id": item["document_id"],
+                "filename": item["filename"],
+                "page_number": int(item["page_number"]),
+                "excerpt": excerpt,
+                "score": round(float(score_raw), 4) if isinstance(score_raw, (int, float)) else None,
+            }
+        )
+        safe_excerpt = _escape_source_text(excerpt)
+        blocks.append(f'<source id="{cid}">\n{safe_excerpt}\n</source>')
+    return supplied, "\n\n".join(blocks)
+
+
+def _sanitize_citations_in_text(
+    raw_answer: str,
+    supplied_citations: list[dict[str, Any]],
+) -> tuple[str, list[dict[str, Any]]]:
+    valid_map = {c["citation_id"]: c for c in supplied_citations}
+    used_ids: list[str] = []
+
+    def _replace_group(match: re.Match) -> str:
+        inner = match.group(1)
+        tokens = [t.strip().upper() for t in inner.split(",") if t.strip()]
+        kept = [t for t in tokens if t in valid_map]
+        for tid in kept:
+            if tid not in used_ids:
+                used_ids.append(tid)
+        if not kept:
+            return ""
+        return "".join(f"[{tid}]" for tid in kept)
+
+    sanitized_answer = _CITATION_GROUP_RE.sub(_replace_group, raw_answer.strip())
+    sanitized_answer = _SPACE_BEFORE_PUNCT_RE.sub(r"\1", sanitized_answer)
+    sanitized_answer = _MULTI_SPACE_RE.sub(" ", sanitized_answer).strip()
+    citations = [valid_map[cid] for cid in used_ids]
+    return sanitized_answer, citations
+
+
+def validate_study_response(
+    raw_answer: str,
+    supplied_citations: list[dict[str, Any]],
+    *,
+    allow_general_explanation: bool,
+) -> tuple[str, bool, bool, bool, list[dict[str, Any]]]:
+    """Validate study-mode output while stripping invented citations.
+
+    Returns: (final_answer, grounded, abstained, has_general_explanation, citations)
+    Policy:
+      - Explicit ABSTAIN -> abstained=True, grounded=False, has_general=False, citations=[]
+      - Strips any unknown/invented citation IDs strictly.
+      - Never attaches document citations to unsupported general explanations.
+      - If document-only (allow_general_explanation=False) and zero valid citations remain,
+        abstain conservatively.
+      - If educational (allow_general_explanation=True) and zero citations remain (e.g.,
+        concept absent from PDF), return as general_explanation (grounded=False, citations=[]).
+    """
+    cleaned = raw_answer.strip()
+    if not cleaned or _EXPLICIT_ABSTAIN_RE.match(cleaned):
+        return ABSTENTION_MESSAGE, False, True, False, []
+
+    sanitized_answer, citations = _sanitize_citations_in_text(cleaned, supplied_citations)
+    if not sanitized_answer:
+        return ABSTENTION_MESSAGE, False, True, False, []
+
+    if citations:
+        has_general = "additional explanation" in sanitized_answer.lower()
+        return sanitized_answer, True, False, has_general, citations
+
+    if allow_general_explanation:
+        return sanitized_answer, False, False, True, []
+
+    return ABSTENTION_MESSAGE, False, True, False, []
+
+
+def _filter_complete_history(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Exclude error rows and any user prompt whose immediate assistant reply errored."""
+    out: list[dict[str, Any]] = []
+    skip_last_user_if_error = False
+    for msg in reversed(messages):
+        status = msg.get("status")
+        role = msg.get("role")
+        if status == "error":
+            if role == "assistant":
+                skip_last_user_if_error = True
+            continue
+        if role == "user" and skip_last_user_if_error:
+            skip_last_user_if_error = False
+            continue
+        skip_last_user_if_error = False
+        out.append(msg)
+    out.reverse()
+    return out
+
+
+def _persist_turn(
+    *,
+    conversation_id: str | None,
+    owner_google_sub: str,
+    document_id: str,
+    question: str,
+    answer: str,
+    status: str,
+    mode: str,
+    resolved_mode: str,
+    citations: list[dict[str, Any]],
+    coverage: dict[str, Any] | None,
+    client_request_id: str | None,
+    error_code: str | None = None,
+    max_messages: int = 200,
+) -> tuple[str | None, str | None]:
+    if not conversation_id:
+        return None, None
+    append_chat_message(
+        conversation_id=conversation_id,
+        owner_google_sub=owner_google_sub,
+        document_id=document_id,
+        role="user",
+        content=question,
+        status="ok",
+        mode=mode,
+        resolved_mode=resolved_mode,
+        client_request_id=client_request_id,
+        max_messages=max_messages,
+    )
+    asst = append_chat_message(
+        conversation_id=conversation_id,
+        owner_google_sub=owner_google_sub,
+        document_id=document_id,
+        role="assistant",
+        content=answer,
+        status=status,
+        mode=mode,
+        resolved_mode=resolved_mode,
+        citations=citations,
+        coverage=coverage,
+        client_request_id=client_request_id,
+        error_code=error_code,
+        update_conversation_mode=(status != "error"),
+        max_messages=max_messages,
+    )
+    return conversation_id, asst["id"]
+
+
 def answer_document_question(
     owner_google_sub: str,
     document_id: str,
@@ -370,9 +578,15 @@ def answer_document_question(
     rrf_k: int = 60,
     dense_weight: float = 0.5,
     lexical_weight: float = 0.5,
+    study_max_context_chars: int = 14000,
+    study_max_output_tokens: int = 1400,
+    history_context_messages: int = 6,
+    max_messages_per_conversation: int = 200,
+    client_request_id: str | None = None,
+    persist_history: bool = True,
 ) -> dict[str, Any]:
-    """Run owner-scoped grounded single-document Q&A with hybrid retrieval and citations."""
-    # Step 1: Verify ownership strictly before retrieval or any Gemini call.
+    """Run owner-scoped study-aware & citation-grounded single-document chat."""
+    # Step 1: Verify ownership strictly before retrieval, history access, or any Gemini call.
     doc = get_document_by_id_and_owner(document_id, owner_google_sub)
     if doc is None:
         raise ChatServiceError("document_not_found", "Document not found.", 404)
@@ -384,89 +598,349 @@ def answer_document_question(
             409,
         )
 
-    # Step 2: Retrieve strictly from the authenticated owner's single document index (hybrid).
-    try:
-        candidates = retrieval_search(
-            owner_google_sub=owner_google_sub,
-            document_id=document_id,
-            query=question,
-            k=top_k,
-            data_dir=data_dir,
-            embedder=embedder,
-            chunk_config=chunk_config,
-            mode="hybrid",
-            rrf_k=rrf_k,
-            dense_weight=dense_weight,
-            lexical_weight=lexical_weight,
-        )
-    except DocumentServiceError as err:
-        raise ChatServiceError(err.code, err.message, err.status_code) from None
-    except IndexRebuildRequiredError:
-        raise ChatServiceError(
-            "INDEX_UNAVAILABLE",
-            "The search index for this document is unavailable or outdated. Rebuild required.",
-            409,
-        ) from None
-
-    top_score = round(
-        max((float(c.get("dense_score", c["score"])) for c in candidates), default=0.0),
-        4,
-    )
-    chunks_considered = len(candidates)
-
-    all_doc_chunks = (
-        get_chunks_for_document_and_owner(document_id, owner_google_sub)
-        if candidates
+    # Step 1b: Optional idempotency check for duplicate submissions.
+    clean_req_id = (
+        client_request_id.strip()[:64]
+        if isinstance(client_request_id, str) and client_request_id.strip()
         else None
     )
-    supplied_citations, context_block = build_context_bundle(
-        candidates=candidates,
-        similarity_threshold=similarity_threshold,
-        max_excerpt_chars=max_excerpt_chars,
-        max_context_chars=max_context_chars,
-        lexical_min_bm25=lexical_min_bm25,
-        lexical_min_coverage=lexical_min_coverage,
-        all_doc_chunks=all_doc_chunks,
+    conversation_id: str | None = None
+    last_mode_hint: str | None = None
+    history_msgs: list[dict[str, Any]] = []
+
+    if persist_history:
+        conv = get_or_create_chat_conversation(owner_google_sub, document_id)
+        conversation_id = conv["id"]
+        last_mode_hint = conv.get("last_mode")
+
+        if clean_req_id:
+            existing = find_chat_message_by_request_id(
+                owner_google_sub, document_id, "assistant", clean_req_id
+            )
+            if existing is not None and existing["status"] != "error":
+                st = existing["status"]
+                return {
+                    "answer": existing["content"],
+                    "grounded": st == "grounded",
+                    "abstained": st == "abstained",
+                    "has_general_explanation": st == "general_explanation",
+                    "citations": existing["citations"],
+                    "mode": existing.get("mode") or MODE_FACTUAL_QA,
+                    "resolved_mode": existing.get("resolved_mode") or existing.get("mode") or MODE_FACTUAL_QA,
+                    "depth_hint": "standard",
+                    "coverage": existing.get("coverage"),
+                    "retrieval": {
+                        "mode": "idempotent_replay",
+                        "chunks_considered": 0,
+                        "chunks_sent": len(existing["citations"]),
+                        "top_score": None,
+                        "similarity_threshold": round(float(similarity_threshold), 4),
+                    },
+                    "conversation_id": conversation_id,
+                    "message_id": existing["id"],
+                    "duplicate": True,
+                }
+
+        raw_history = get_recent_chat_context_messages(
+            owner_google_sub, document_id, limit=history_context_messages + 2
+        )
+        history_msgs = _filter_complete_history(raw_history)[-history_context_messages:]
+
+    # Step 2: Classify study intent/mode BEFORE running retrieval gating.
+    decision = classify_intent(question, history=history_msgs, last_mode_hint=last_mode_hint)
+    # Safe observability: never log document text, questions, or user identifiers.
+    logger.info(
+        "Chat intent classified: mode=%s effective=%s depth=%s doc_only=%s followup=%s reason=%s",
+        decision.mode,
+        decision.effective_mode,
+        decision.depth_hint,
+        decision.document_only,
+        decision.is_followup,
+        decision.reason,
     )
 
-    retrieval_meta = {
-        "mode": "hybrid",
-        "chunks_considered": chunks_considered,
-        "chunks_sent": len(supplied_citations),
-        "top_score": top_score if candidates else None,
-        "similarity_threshold": round(float(similarity_threshold), 4),
-    }
+    all_doc_chunks = get_chunks_for_document_and_owner(document_id, owner_google_sub)
+    use_broad_coverage = decision.effective_mode in STUDY_BROAD_MODES
 
-    # Step 3: Pre-Gemini abstention if no retrieved chunk meets threshold.
-    if not supplied_citations:
+    # Step 3: Build context using the right strategy for the classified mode.
+    coverage_meta: dict[str, Any] | None = None
+    candidates: list[dict[str, Any]] = []
+    chunks_considered = 0
+    top_score = 0.0
+
+    if use_broad_coverage:
+        # Broad coverage across physical pages/sections (summary, notes, quiz, flashcards, synthesis).
+        prioritize_ids: list[str] = []
+        if decision.effective_mode == "synthesis":
+            try:
+                syn_hits = retrieval_search(
+                    owner_google_sub=owner_google_sub,
+                    document_id=document_id,
+                    query=decision.retrieval_query,
+                    k=max(top_k, 6),
+                    data_dir=data_dir,
+                    embedder=embedder,
+                    chunk_config=chunk_config,
+                    mode="hybrid",
+                    rrf_k=rrf_k,
+                    dense_weight=dense_weight,
+                    lexical_weight=lexical_weight,
+                )
+                prioritize_ids = [h["chunk_id"] for h in syn_hits]
+                candidates = syn_hits
+                chunks_considered = len(syn_hits)
+                top_score = round(
+                    max((float(c.get("dense_score", c["score"])) for c in syn_hits), default=0.0),
+                    4,
+                )
+            except (DocumentServiceError, IndexRebuildRequiredError):
+                prioritize_ids = []
+
+        sampled_chunks, coverage_meta = select_broad_document_chunks(
+            all_doc_chunks,
+            max_excerpt_chars=max_excerpt_chars,
+            max_context_chars=study_max_context_chars,
+            prioritize_chunk_ids=prioritize_ids,
+        )
+        if not chunks_considered:
+            chunks_considered = len(all_doc_chunks)
+        supplied_citations, context_block = _format_chunks_as_sources(
+            sampled_chunks, max_excerpt_chars=max_excerpt_chars
+        )
+        retrieval_meta = {
+            "mode": "broad_coverage",
+            "chunks_considered": chunks_considered,
+            "chunks_sent": len(supplied_citations),
+            "top_score": top_score if candidates else None,
+            "similarity_threshold": round(float(similarity_threshold), 4),
+        }
+
+        if not supplied_citations:
+            # Truly empty extracted text -> honest abstention.
+            conv_id_out, msg_id_out = _persist_turn(
+                conversation_id=conversation_id,
+                owner_google_sub=owner_google_sub,
+                document_id=document_id,
+                question=question,
+                answer=ABSTENTION_MESSAGE,
+                status="abstained",
+                mode=decision.mode,
+                resolved_mode=decision.effective_mode,
+                citations=[],
+                coverage=coverage_meta,
+                client_request_id=clean_req_id,
+                max_messages=max_messages_per_conversation,
+            )
+            return {
+                "answer": ABSTENTION_MESSAGE,
+                "grounded": False,
+                "abstained": True,
+                "has_general_explanation": False,
+                "citations": [],
+                "mode": decision.mode,
+                "resolved_mode": decision.effective_mode,
+                "depth_hint": decision.depth_hint,
+                "coverage": coverage_meta,
+                "retrieval": retrieval_meta,
+                "conversation_id": conv_id_out,
+                "message_id": msg_id_out,
+            }
+    else:
+        # Hybrid retrieval path (factual_qa, explanation, comparison, example, targeted followup).
+        try:
+            candidates = retrieval_search(
+                owner_google_sub=owner_google_sub,
+                document_id=document_id,
+                query=decision.retrieval_query,
+                k=top_k if decision.effective_mode == MODE_FACTUAL_QA else max(top_k, 6),
+                data_dir=data_dir,
+                embedder=embedder,
+                chunk_config=chunk_config,
+                mode="hybrid",
+                rrf_k=rrf_k,
+                dense_weight=dense_weight,
+                lexical_weight=lexical_weight,
+            )
+        except DocumentServiceError as err:
+            raise ChatServiceError(err.code, err.message, err.status_code) from None
+        except IndexRebuildRequiredError:
+            raise ChatServiceError(
+                "INDEX_UNAVAILABLE",
+                "The search index for this document is unavailable or outdated. Rebuild required.",
+                409,
+            ) from None
+
+        top_score = round(
+            max((float(c.get("dense_score", c["score"])) for c in candidates), default=0.0),
+            4,
+        )
+        chunks_considered = len(candidates)
+
+        supplied_citations, context_block = build_context_bundle(
+            candidates=candidates,
+            similarity_threshold=similarity_threshold,
+            max_excerpt_chars=max_excerpt_chars,
+            max_context_chars=(
+                max_context_chars
+                if decision.effective_mode == MODE_FACTUAL_QA
+                else max(max_context_chars, min(study_max_context_chars, 9000))
+            ),
+            lexical_min_bm25=lexical_min_bm25,
+            lexical_min_coverage=lexical_min_coverage,
+            all_doc_chunks=all_doc_chunks if candidates else None,
+        )
+
+        # For educational comparison/explanation/example that are NOT document-only,
+        # if strict QA gate kept zero chunks, still surface top matching chunks as
+        # candidate reference context? No — keep it honest! Only include chunks above
+        # a modest educational threshold when comparing/explaining concepts, otherwise
+        # pass empty excerpts so the assistant explicitly states the doc doesn't cover it.
+        if (
+            not supplied_citations
+            and decision.effective_mode in ("comparison", "explanation", "example")
+            and not decision.document_only
+            and candidates
+            and top_score >= 0.20
+        ):
+            top_edu = [c for c in candidates[:3] if float(c.get("dense_score", c["score"])) >= 0.20]
+            if top_edu:
+                supplied_citations, context_block = _format_chunks_as_sources(
+                    top_edu, max_excerpt_chars=max_excerpt_chars
+                )
+
+        retrieval_meta = {
+            "mode": "hybrid",
+            "chunks_considered": chunks_considered,
+            "chunks_sent": len(supplied_citations),
+            "top_score": top_score if candidates else None,
+            "similarity_threshold": round(float(similarity_threshold), 4),
+        }
+
+    # Step 4: Pre-Gemini abstention strictly for factual QA / document-only requests.
+    is_strict_qa = decision.effective_mode == MODE_FACTUAL_QA or decision.document_only
+    if not supplied_citations and is_strict_qa:
+        conv_id_out, msg_id_out = _persist_turn(
+            conversation_id=conversation_id,
+            owner_google_sub=owner_google_sub,
+            document_id=document_id,
+            question=question,
+            answer=ABSTENTION_MESSAGE,
+            status="abstained",
+            mode=decision.mode,
+            resolved_mode=decision.effective_mode,
+            citations=[],
+            coverage=coverage_meta,
+            client_request_id=clean_req_id,
+            max_messages=max_messages_per_conversation,
+        )
         return {
             "answer": ABSTENTION_MESSAGE,
             "grounded": False,
             "abstained": True,
+            "has_general_explanation": False,
             "citations": [],
+            "mode": decision.mode,
+            "resolved_mode": decision.effective_mode,
+            "depth_hint": decision.depth_hint,
+            "coverage": coverage_meta,
             "retrieval": retrieval_meta,
+            "conversation_id": conv_id_out,
+            "message_id": msg_id_out,
         }
 
-    # Step 4: Call Gemini with strict separation of system instruction and untrusted data.
-    user_prompt = build_user_prompt(context_block, question)
+    # Step 5: Build mode-appropriate system instruction & prompt, then invoke Gemini.
+    history_block = format_history_block(history_msgs) if decision.is_followup or history_msgs else ""
+    if decision.effective_mode == MODE_FACTUAL_QA:
+        sys_inst = SYSTEM_INSTRUCTION
+        user_prompt = build_user_prompt(context_block, question)
+        out_tokens = None  # preserve existing factual_qa token cap / 2-arg client contract
+    else:
+        sys_inst = build_study_system_instruction(
+            decision,
+            has_doc_excerpts=bool(supplied_citations),
+            coverage_truncated=bool(coverage_meta and coverage_meta.get("truncated")),
+        )
+        user_prompt = build_study_user_prompt(
+            context_block=context_block,
+            question=question,
+            history_block=history_block,
+            coverage_disclosure=coverage_meta.get("disclosure") if coverage_meta else None,
+        )
+        out_tokens = study_max_output_tokens
+
     try:
-        raw_answer = gemini_client.generate_grounded_answer(
-            system_instruction=SYSTEM_INSTRUCTION,
+        raw_answer = _call_gemini(
+            gemini_client,
+            system_instruction=sys_inst,
             user_content=user_prompt,
+            max_output_tokens=out_tokens,
         )
     except GeminiClientError as err:
+        # Persist failed attempt honestly as status='error' so it is never shown as
+        # a valid answer and never pollutes follow-up conversation context.
+        if persist_history and conversation_id:
+            _persist_turn(
+                conversation_id=conversation_id,
+                owner_google_sub=owner_google_sub,
+                document_id=document_id,
+                question=question,
+                answer=err.message,
+                status="error",
+                mode=decision.mode,
+                resolved_mode=decision.effective_mode,
+                citations=[],
+                coverage=coverage_meta,
+                client_request_id=clean_req_id,
+                error_code=err.code,
+                max_messages=max_messages_per_conversation,
+            )
         raise ChatServiceError(err.code, err.message, err.status_code) from None
 
-    # Step 5: Server-side citation validation.
-    final_answer, grounded, abstained, citations = validate_answer_and_citations(
-        raw_answer=raw_answer,
-        supplied_citations=supplied_citations,
+    # Step 6: Server-side citation validation.
+    if decision.effective_mode == MODE_FACTUAL_QA:
+        final_answer, grounded, abstained, citations = validate_answer_and_citations(
+            raw_answer=raw_answer,
+            supplied_citations=supplied_citations,
+        )
+        has_general = False
+    else:
+        final_answer, grounded, abstained, has_general, citations = validate_study_response(
+            raw_answer=raw_answer,
+            supplied_citations=supplied_citations,
+            allow_general_explanation=not decision.document_only,
+        )
+
+    final_status = (
+        "abstained"
+        if abstained
+        else ("grounded" if grounded else "general_explanation")
+    )
+    conv_id_out, msg_id_out = _persist_turn(
+        conversation_id=conversation_id,
+        owner_google_sub=owner_google_sub,
+        document_id=document_id,
+        question=question,
+        answer=final_answer,
+        status=final_status,
+        mode=decision.mode,
+        resolved_mode=decision.effective_mode,
+        citations=citations,
+        coverage=coverage_meta,
+        client_request_id=clean_req_id,
+        max_messages=max_messages_per_conversation,
     )
 
     return {
         "answer": final_answer,
         "grounded": grounded,
         "abstained": abstained,
+        "has_general_explanation": has_general,
         "citations": citations,
+        "mode": decision.mode,
+        "resolved_mode": decision.effective_mode,
+        "depth_hint": decision.depth_hint,
+        "coverage": coverage_meta,
         "retrieval": retrieval_meta,
+        "conversation_id": conv_id_out,
+        "message_id": msg_id_out,
     }

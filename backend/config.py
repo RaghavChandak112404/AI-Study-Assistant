@@ -34,6 +34,12 @@ DEFAULT_CHAT_MAX_QUESTION_CHARS = 1000
 DEFAULT_CHAT_MAX_EXCERPT_CHARS = 900
 DEFAULT_CHAT_MAX_CONTEXT_CHARS = 4500
 DEFAULT_CHAT_MAX_OUTPUT_TOKENS = 512
+# Study intelligence & persistent chat defaults (Backend Phase).
+DEFAULT_CHAT_STUDY_MAX_CONTEXT_CHARS = 14000
+DEFAULT_CHAT_STUDY_MAX_OUTPUT_TOKENS = 1400
+DEFAULT_CHAT_HISTORY_CONTEXT_MESSAGES = 6
+DEFAULT_CHAT_HISTORY_MAX_PAGE_SIZE = 100
+DEFAULT_CHAT_MAX_MESSAGES_PER_CONVERSATION = 200
 # Phase 5.5 enhanced recommendations defaults (bounded, in-process cache & rate limit).
 DEFAULT_RECOMMEND_MAX_RESULTS = 5
 DEFAULT_RECOMMEND_CACHE_TTL_SECONDS = 600
@@ -73,6 +79,11 @@ class AppConfig:
     chat_max_excerpt_chars: int
     chat_max_context_chars: int
     chat_max_output_tokens: int
+    chat_study_max_context_chars: int
+    chat_study_max_output_tokens: int
+    chat_history_context_messages: int
+    chat_history_max_page_size: int
+    chat_max_messages_per_conversation: int
     youtube_api_key: str | None
     tavily_api_key: str | None
     recommend_max_results: int
@@ -280,6 +291,31 @@ def load_config(
         DEFAULT_CHAT_MAX_OUTPUT_TOKENS,
         "CHAT_MAX_OUTPUT_TOKENS",
     )
+    chat_study_max_context_chars = _parse_positive_int(
+        source.get("CHAT_STUDY_MAX_CONTEXT_CHARS"),
+        DEFAULT_CHAT_STUDY_MAX_CONTEXT_CHARS,
+        "CHAT_STUDY_MAX_CONTEXT_CHARS",
+    )
+    chat_study_max_output_tokens = _parse_positive_int(
+        source.get("CHAT_STUDY_MAX_OUTPUT_TOKENS"),
+        DEFAULT_CHAT_STUDY_MAX_OUTPUT_TOKENS,
+        "CHAT_STUDY_MAX_OUTPUT_TOKENS",
+    )
+    chat_history_context_messages = _parse_positive_int(
+        source.get("CHAT_HISTORY_CONTEXT_MESSAGES"),
+        DEFAULT_CHAT_HISTORY_CONTEXT_MESSAGES,
+        "CHAT_HISTORY_CONTEXT_MESSAGES",
+    )
+    chat_history_max_page_size = _parse_positive_int(
+        source.get("CHAT_HISTORY_MAX_PAGE_SIZE"),
+        DEFAULT_CHAT_HISTORY_MAX_PAGE_SIZE,
+        "CHAT_HISTORY_MAX_PAGE_SIZE",
+    )
+    chat_max_messages_per_conversation = _parse_positive_int(
+        source.get("CHAT_MAX_MESSAGES_PER_CONVERSATION"),
+        DEFAULT_CHAT_MAX_MESSAGES_PER_CONVERSATION,
+        "CHAT_MAX_MESSAGES_PER_CONVERSATION",
+    )
 
     recommend_max_results = _parse_positive_int(
         source.get("RECOMMEND_MAX_RESULTS_PER_PROVIDER"),
@@ -352,6 +388,11 @@ def load_config(
         chat_max_excerpt_chars=chat_max_excerpt_chars,
         chat_max_context_chars=chat_max_context_chars,
         chat_max_output_tokens=chat_max_output_tokens,
+        chat_study_max_context_chars=chat_study_max_context_chars,
+        chat_study_max_output_tokens=chat_study_max_output_tokens,
+        chat_history_context_messages=chat_history_context_messages,
+        chat_history_max_page_size=chat_history_max_page_size,
+        chat_max_messages_per_conversation=chat_max_messages_per_conversation,
         youtube_api_key=_optional_str(source, "YOUTUBE_API_KEY"),
         tavily_api_key=_optional_str(source, "TAVILY_API_KEY"),
         recommend_max_results=recommend_max_results,

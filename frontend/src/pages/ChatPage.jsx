@@ -9,6 +9,7 @@ import {
   PanelLeft,
   PanelRight,
   RefreshCw,
+  Trash2,
   UploadCloud,
   X,
 } from "lucide-react";
@@ -31,6 +32,72 @@ const SUGGESTED_QUESTIONS = [
 
 const EXCERPT_CLAMP_THRESHOLD = 220;
 
+const MODE_LABELS = {
+  summary: "Summary",
+  notes: "Revision notes",
+  quiz: "Quiz",
+  flashcards: "Flashcards",
+  comparison: "Comparison",
+  synthesis: "Synthesis",
+  example: "Examples",
+  explanation: "Explanation",
+  followup: "Follow-up",
+  factual_qa: "Grounded answer",
+};
+
+function makeClientRequestId() {
+  if (window.crypto?.randomUUID) return window.crypto.randomUUID();
+  return `req-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function pairHistoryMessagesIntoTurns(messages) {
+  const turns = [];
+  let pendingUser = null;
+
+  for (const msg of messages || []) {
+    if (msg.role === "user") {
+      if (pendingUser) {
+        turns.push({
+          id: pendingUser.id,
+          question: pendingUser.content,
+          status: "error",
+          error: "This request did not finish. Please retry if needed.",
+          citations: [],
+        });
+      }
+      pendingUser = msg;
+    } else if (msg.role === "assistant") {
+      const citations = normalizeCitations(msg.citations);
+      const rawStatus = msg.status || "grounded";
+      const mappedStatus =
+        rawStatus === "error"
+          ? "error"
+          : rawStatus === "abstained"
+          ? "abstained"
+          : rawStatus === "general_explanation"
+          ? "general_explanation"
+          : citations.length > 0
+          ? "grounded"
+          : "abstained";
+
+      turns.push({
+        id: msg.id || `hist-${turns.length}`,
+        question: pendingUser?.content || "",
+        status: mappedStatus,
+        answer: mappedStatus === "error" ? undefined : msg.content,
+        error: mappedStatus === "error" ? msg.content : undefined,
+        citations: mappedStatus === "grounded" ? citations : [],
+        mode: msg.mode || null,
+        resolvedMode: msg.resolved_mode || msg.mode || null,
+        coverage: msg.coverage || null,
+      });
+      pendingUser = null;
+    }
+  }
+
+  return turns;
+}
+
 export default function ChatPage({ onQuestionAsked }) {
   const nav = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -47,8 +114,14 @@ export default function ChatPage({ onQuestionAsked }) {
   const [docsError, setDocsError] = useState("");
   const [selectedDocId, setSelectedDocId] = useState("");
 
-  // In-session conversation turns for the active document (not persisted server-side).
+  // Persistent per-document conversation turns.
   const [turns, setTurns] = useState([]);
+  const [loadingHistory, setLoadingHistory] = useState(false);
+  const [historyError, setHistoryError] = useState("");
+  const [hasMoreHistory, setHasMoreHistory] = useState(false);
+  const [nextBeforeSeq, setNextBeforeSeq] = useState(null);
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [clearingChat, setClearingChat] = useState(false);
   const [question, setQuestion] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -119,6 +192,73 @@ export default function ChatPage({ onQuestionAsked }) {
   const unavailableDocs = allDocs.filter((d) => !describeDocumentReadiness(d).readyForChat);
   const selectedDoc = readyDocs.find((d) => d.id === selectedDocId) || null;
 
+  const loadHistory = useCallback(async (docId, beforeSeq = null) => {
+    if (!docId) {
+      setTurns([]);
+      setHasMoreHistory(false);
+      setNextBeforeSeq(null);
+      return;
+    }
+    setLoadingHistory(true);
+    setHistoryError("");
+    try {
+      const params = beforeSeq ? { limit: 50, before_seq: beforeSeq } : { limit: 50 };
+      const { data } = await api.get(`/documents/${docId}/chat/history`, { params });
+      if (!mountedRef.current) return;
+      const payload = data?.data || {};
+      const paired = pairHistoryMessagesIntoTurns(payload.messages || []);
+      if (beforeSeq) {
+        setTurns((prev) => [...paired, ...prev]);
+      } else {
+        setTurns(paired);
+        const latestGrounded = [...paired].reverse().find((t) => t.citations?.length > 0);
+        if (latestGrounded) {
+          setActiveTurnId(latestGrounded.id);
+          setActiveCitationId(latestGrounded.citations[0].citation_id.toUpperCase());
+        } else {
+          setActiveTurnId(null);
+          setActiveCitationId(null);
+        }
+      }
+      setHasMoreHistory(Boolean(payload.has_more));
+      setNextBeforeSeq(payload.next_before_seq || null);
+    } catch (err) {
+      if (!mountedRef.current) return;
+      setHistoryError(extractApiError(err, "Unable to restore previous chat messages."));
+    } finally {
+      if (mountedRef.current) setLoadingHistory(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (selectedDocId) {
+      setConfirmClear(false);
+      loadHistory(selectedDocId, null);
+    }
+  }, [selectedDocId, loadHistory]);
+
+  const handleClearChat = async () => {
+    if (!selectedDocId || clearingChat) return;
+    setClearingChat(true);
+    setHistoryError("");
+    try {
+      await api.delete(`/documents/${selectedDocId}/chat/history`);
+      if (!mountedRef.current) return;
+      setTurns([]);
+      setActiveTurnId(null);
+      setActiveCitationId(null);
+      setHasMoreHistory(false);
+      setNextBeforeSeq(null);
+      setConfirmClear(false);
+      setExpandedExcerpts({});
+    } catch (err) {
+      if (!mountedRef.current) return;
+      setHistoryError(extractApiError(err, "Unable to clear chat history. Please try again."));
+    } finally {
+      if (mountedRef.current) setClearingChat(false);
+    }
+  };
+
   const selectDocument = (docId) => {
     if (docId === selectedDocId) {
       setRailSheetOpen(false);
@@ -128,6 +268,8 @@ export default function ChatPage({ onQuestionAsked }) {
     setTurns([]);
     setActiveTurnId(null);
     setActiveCitationId(null);
+    setConfirmClear(false);
+    setExpandedExcerpts({});
     setRailSheetOpen(false);
     setSearchParams({ doc: docId }, { replace: true });
   };
@@ -168,6 +310,7 @@ export default function ChatPage({ onQuestionAsked }) {
     if (busy) return;
 
     const turnId = `turn-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const clientRequestId = makeClientRequestId();
     setBusy(true);
     setQuestion("");
 
@@ -188,6 +331,7 @@ export default function ChatPage({ onQuestionAsked }) {
     try {
       const { data } = await api.post(`/documents/${selectedDocId}/chat`, {
         question: trimmed,
+        client_request_id: clientRequestId,
       });
       if (!mountedRef.current) return;
       const payload = data?.data || null;
@@ -207,26 +351,31 @@ export default function ChatPage({ onQuestionAsked }) {
       }
 
       const citations = normalizeCitations(payload.citations);
-      // Enforce abstention honesty: never show an answer as grounded without valid citations.
+      const isGeneral = Boolean(payload.has_general_explanation) && !payload.grounded && !payload.abstained;
       const isAbstained =
-        Boolean(payload.abstained) ||
-        (!payload.grounded && citations.length === 0) ||
-        citations.length === 0;
+        !isGeneral &&
+        (Boolean(payload.abstained) ||
+          (!payload.grounded && citations.length === 0) ||
+          citations.length === 0);
 
+      const finalId = payload.message_id || turnId;
       const updatedTurn = {
-        id: turnId,
+        id: finalId,
         question: trimmed,
-        status: isAbstained ? "abstained" : "grounded",
+        status: isAbstained ? "abstained" : isGeneral ? "general_explanation" : "grounded",
         answer:
           isAbstained && !payload.abstained
             ? "I could not find sufficient information to answer that question in this document."
             : payload.answer,
-        citations: isAbstained ? [] : citations,
+        citations: isAbstained || isGeneral ? [] : citations,
+        mode: payload.mode || null,
+        resolvedMode: payload.resolved_mode || payload.mode || null,
+        coverage: payload.coverage || null,
       };
 
       setTurns((prev) => prev.map((t) => (t.id === turnId ? updatedTurn : t)));
-      if (!isAbstained && citations.length > 0) {
-        setActiveTurnId(turnId);
+      if (!isAbstained && !isGeneral && citations.length > 0) {
+        setActiveTurnId(finalId);
         setActiveCitationId(citations[0].citation_id.toUpperCase());
       }
     } catch (err) {
@@ -459,6 +608,38 @@ export default function ChatPage({ onQuestionAsked }) {
           </div>
 
           <div className="ws-toolbar-right">
+            {hasAnswers && !confirmClear && (
+              <button
+                type="button"
+                className="btn btn-quiet-danger btn-sm"
+                aria-label="Clear chat history for this document"
+                disabled={busy || clearingChat}
+                onClick={() => setConfirmClear(true)}
+              >
+                <Trash2 size={13} aria-hidden="true" />
+                <span>Clear chat</span>
+              </button>
+            )}
+            {confirmClear && (
+              <>
+                <button
+                  type="button"
+                  className="btn btn-danger btn-sm"
+                  disabled={clearingChat}
+                  onClick={handleClearChat}
+                >
+                  {clearingChat ? "Clearing…" : "Confirm clear"}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  disabled={clearingChat}
+                  onClick={() => setConfirmClear(false)}
+                >
+                  Cancel
+                </button>
+              </>
+            )}
             <button
               type="button"
               className="btn btn-ghost btn-icon btn-sm"
@@ -489,9 +670,31 @@ export default function ChatPage({ onQuestionAsked }) {
           </div>
         </div>
 
-        <div className={`ws-stream ${turns.length === 0 ? "ws-stream-empty" : ""}`}>
+        <div className={`ws-stream ${turns.length === 0 && !loadingHistory ? "ws-stream-empty" : ""}`}>
           <div className="ws-stream-inner">
-            {turns.length === 0 ? (
+            {historyError && (
+              <div className="banner banner-error" role="alert">
+                <AlertCircle className="banner-icon" size={16} aria-hidden="true" />
+                <div className="banner-body">{historyError}</div>
+              </div>
+            )}
+
+            {hasMoreHistory && (
+              <div style={{ textAlign: "center" }}>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  disabled={loadingHistory}
+                  onClick={() => loadHistory(selectedDocId, nextBeforeSeq)}
+                >
+                  {loadingHistory ? "Loading earlier messages…" : "Load earlier messages"}
+                </button>
+              </div>
+            )}
+
+            {loadingHistory && turns.length === 0 ? (
+              <SkeletonAnswer />
+            ) : turns.length === 0 ? (
               <div className="ws-empty-compact">
                 <div className="ws-empty-icon" aria-hidden="true">
                   <FileText size={20} strokeWidth={1.65} />
@@ -566,7 +769,19 @@ export default function ChatPage({ onQuestionAsked }) {
                   {turn.status === "grounded" && (
                     <>
                       <div className="ws-answer-status">
-                        <StatusBadge tone="success" label="Grounded answer" />
+                        <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                          <StatusBadge
+                            tone="success"
+                            label={
+                              MODE_LABELS[turn.resolvedMode] ||
+                              MODE_LABELS[turn.mode] ||
+                              "Grounded answer"
+                            }
+                          />
+                          {turn.mode === "followup" && (
+                            <StatusBadge tone="neutral" label="Follow-up" showIcon={false} />
+                          )}
+                        </div>
                         <button
                           type="button"
                           className="ws-source-count-btn"
@@ -582,11 +797,37 @@ export default function ChatPage({ onQuestionAsked }) {
                         </button>
                       </div>
 
+                      {turn.coverage?.truncated && turn.coverage?.disclosure && (
+                        <div className="banner banner-warning" role="status">
+                          <AlertCircle className="banner-icon" size={14} aria-hidden="true" />
+                          <div className="banner-body" style={{ fontSize: "var(--text-xs)" }}>
+                            {turn.coverage.disclosure}
+                          </div>
+                        </div>
+                      )}
+
                       <MarkdownAnswer
                         content={turn.answer}
                         citations={turn.citations}
                         activeCitationId={activeTurnId === turn.id ? activeCitationId : null}
                         onSelectCitation={(cid) => handleSelectCitation(turn.id, cid)}
+                      />
+                    </>
+                  )}
+
+                  {turn.status === "general_explanation" && (
+                    <>
+                      <div className="ws-answer-status">
+                        <StatusBadge
+                          tone="accent"
+                          label="General explanation (not from document)"
+                        />
+                      </div>
+
+                      <MarkdownAnswer
+                        content={turn.answer}
+                        citations={[]}
+                        activeCitationId={null}
                       />
                     </>
                   )}
@@ -617,7 +858,7 @@ export default function ChatPage({ onQuestionAsked }) {
               />
               <div className="ws-composer-bar">
                 <span className="ws-composer-hint">
-                  Ctrl+Enter to ask · {question.length}/{CHAT_MAX_QUESTION_CHARS} · Session-only view
+                  Ctrl+Enter to ask · {question.length}/{CHAT_MAX_QUESTION_CHARS} · Saved per document
                 </span>
                 <button
                   type="submit"

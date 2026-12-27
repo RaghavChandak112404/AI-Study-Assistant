@@ -466,3 +466,67 @@ def delete_owner_document(owner_google_sub: str, document_id: str, data_dir: Pat
             message="Document not found.",
             status_code=404,
         )
+
+
+def get_owner_pdf_for_download(
+    owner_google_sub: str,
+    document_id: str,
+    data_dir: Path,
+) -> tuple[Path, str]:
+    """Validate ownership, eligibility, and safe on-disk PDF path for download.
+
+    Returns (resolved_pdf_path, safe_download_filename).
+    Never exposes absolute server paths or reveals another user's document existence.
+    """
+    doc = get_owner_document(owner_google_sub, document_id)
+
+    if doc.get("status") != "ready":
+        raise DocumentServiceError(
+            code="document_not_ready",
+            message="This document is not ready for download yet.",
+            status_code=409,
+        )
+
+    download_name = sanitize_display_filename(doc.get("original_filename"))
+    if not download_name.lower().endswith(".pdf"):
+        raise DocumentServiceError(
+            code="invalid_document_type",
+            message="Only PDF documents can be downloaded.",
+            status_code=400,
+        )
+
+    stored_path = doc.get("stored_path") or ""
+    if not isinstance(stored_path, str) or not stored_path.strip() or not stored_path.lower().endswith(".pdf"):
+        raise DocumentServiceError(
+            code="storage_error",
+            message="Invalid document storage reference.",
+            status_code=500,
+        )
+
+    pdf_path = resolve_safe_storage_path(data_dir, stored_path)
+    if not pdf_path.exists() or not pdf_path.is_file() or pdf_path.is_symlink():
+        raise DocumentServiceError(
+            code="file_not_found",
+            message="The stored PDF file could not be found.",
+            status_code=404,
+        )
+
+    # Verify PDF header magic bytes before streaming.
+    try:
+        with open(pdf_path, "rb") as handle:
+            header = handle.read(len(PDF_MAGIC_BYTES))
+    except OSError:
+        raise DocumentServiceError(
+            code="storage_error",
+            message="Unable to read the stored PDF file.",
+            status_code=500,
+        ) from None
+
+    if not header.startswith(PDF_MAGIC_BYTES):
+        raise DocumentServiceError(
+            code="invalid_pdf",
+            message="The stored file is not a valid PDF.",
+            status_code=500,
+        )
+
+    return pdf_path, download_name

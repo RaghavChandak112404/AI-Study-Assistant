@@ -2,7 +2,7 @@ from pathlib import Path
 from typing import Any, Mapping
 import sqlite3
 
-from flask import Flask, current_app, jsonify, request
+from flask import Flask, current_app, jsonify, request, send_file
 from flask_cors import CORS
 from flask_jwt_extended import (
     JWTManager,
@@ -17,10 +17,12 @@ from auth_service import GoogleAuthError, verify_google_id_token
 from chat_service import ChatServiceError, answer_document_question
 from config import AppConfig, load_config
 from db import (
+    clear_chat_history_by_owner,
     close_db,
     get_document_pages_by_owner,
     get_user_by_sub,
     init_db,
+    list_chat_messages_by_owner,
     list_documents_by_owner,
     upsert_google_user,
 )
@@ -29,6 +31,7 @@ from document_service import (
     build_document_warnings,
     delete_owner_document,
     get_owner_document,
+    get_owner_pdf_for_download,
     ingest_pdf_document,
     serialize_public_document,
 )
@@ -201,6 +204,11 @@ def create_app(
     app.config["CHAT_MAX_EXCERPT_CHARS"] = cfg.chat_max_excerpt_chars
     app.config["CHAT_MAX_CONTEXT_CHARS"] = cfg.chat_max_context_chars
     app.config["CHAT_MAX_OUTPUT_TOKENS"] = cfg.chat_max_output_tokens
+    app.config["CHAT_STUDY_MAX_CONTEXT_CHARS"] = cfg.chat_study_max_context_chars
+    app.config["CHAT_STUDY_MAX_OUTPUT_TOKENS"] = cfg.chat_study_max_output_tokens
+    app.config["CHAT_HISTORY_CONTEXT_MESSAGES"] = cfg.chat_history_context_messages
+    app.config["CHAT_HISTORY_MAX_PAGE_SIZE"] = cfg.chat_history_max_page_size
+    app.config["CHAT_MAX_MESSAGES_PER_CONVERSATION"] = cfg.chat_max_messages_per_conversation
     app.config["YOUTUBE_API_KEY"] = cfg.youtube_api_key
     app.config["TAVILY_API_KEY"] = cfg.tavily_api_key
     app.config["RECOMMEND_MAX_RESULTS_PER_PROVIDER"] = cfg.recommend_max_results
@@ -360,6 +368,30 @@ def create_app(
             200,
         )
 
+    @app.route("/documents/<document_id>/download", methods=["GET"])
+    @jwt_required()
+    def download_document(document_id: str):
+        owner_google_sub = get_jwt_identity()
+        data_dir = Path(app.config["DATA_DIR"])
+        try:
+            pdf_path, download_name = get_owner_pdf_for_download(
+                owner_google_sub, document_id, data_dir
+            )
+        except DocumentServiceError as err:
+            return _error_response(err.code, err.message, err.status_code)
+        except sqlite3.Error:
+            return _error_response("storage_error", "Unable to access document.", 500)
+
+        response = send_file(
+            pdf_path,
+            mimetype="application/pdf",
+            as_attachment=True,
+            download_name=download_name,
+        )
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
     @app.route("/documents/<document_id>", methods=["DELETE"])
     @jwt_required()
     def delete_document(document_id: str):
@@ -405,6 +437,17 @@ def create_app(
         else:
             top_k = raw_top_k
 
+        raw_client_request_id = data.get("client_request_id")
+        client_request_id = None
+        if raw_client_request_id is not None:
+            if not isinstance(raw_client_request_id, str) or len(raw_client_request_id.strip()) > 64:
+                return _error_response(
+                    "INVALID_REQUEST",
+                    "client_request_id must be a string of at most 64 characters.",
+                    400,
+                )
+            client_request_id = raw_client_request_id.strip() or None
+
         owner_google_sub = get_jwt_identity()
         embedder = _get_embedder(app)
         if embedder is None:
@@ -431,11 +474,79 @@ def create_app(
                 rrf_k=int(app.config["RETRIEVAL_RRF_K"]),
                 dense_weight=float(app.config["RETRIEVAL_DENSE_WEIGHT"]),
                 lexical_weight=float(app.config["RETRIEVAL_LEXICAL_WEIGHT"]),
+                study_max_context_chars=int(app.config["CHAT_STUDY_MAX_CONTEXT_CHARS"]),
+                study_max_output_tokens=int(app.config["CHAT_STUDY_MAX_OUTPUT_TOKENS"]),
+                history_context_messages=int(app.config["CHAT_HISTORY_CONTEXT_MESSAGES"]),
+                max_messages_per_conversation=int(app.config["CHAT_MAX_MESSAGES_PER_CONVERSATION"]),
+                client_request_id=client_request_id,
             )
         except ChatServiceError as err:
             return _error_response(err.code, err.message, err.status_code)
 
         return _success_response(payload, 200)
+
+    @app.route("/documents/<document_id>/chat/history", methods=["GET"])
+    @jwt_required()
+    def get_chat_history(document_id: str):
+        owner_google_sub = get_jwt_identity()
+        try:
+            get_owner_document(owner_google_sub, document_id)
+        except DocumentServiceError as err:
+            return _error_response(err.code, err.message, err.status_code)
+
+        max_page_size = int(app.config["CHAT_HISTORY_MAX_PAGE_SIZE"])
+        raw_limit = request.args.get("limit")
+        if raw_limit is None or raw_limit == "":
+            limit = min(50, max_page_size)
+        else:
+            try:
+                limit = int(raw_limit)
+            except ValueError:
+                return _error_response("INVALID_REQUEST", "limit must be a positive integer.", 400)
+            if limit < 1 or limit > max_page_size:
+                return _error_response(
+                    "INVALID_REQUEST",
+                    f"limit must be between 1 and {max_page_size}.",
+                    400,
+                )
+
+        raw_before = request.args.get("before_seq")
+        before_seq = None
+        if raw_before is not None and raw_before != "":
+            try:
+                before_seq = int(raw_before)
+            except ValueError:
+                return _error_response("INVALID_REQUEST", "before_seq must be a positive integer.", 400)
+            if before_seq < 1:
+                return _error_response("INVALID_REQUEST", "before_seq must be a positive integer.", 400)
+
+        try:
+            history = list_chat_messages_by_owner(
+                owner_google_sub,
+                document_id,
+                limit=limit,
+                before_seq=before_seq,
+            )
+        except sqlite3.Error:
+            return _error_response("storage_error", "Unable to load chat history.", 500)
+
+        return _success_response(history, 200)
+
+    @app.route("/documents/<document_id>/chat/history", methods=["DELETE"])
+    @jwt_required()
+    def clear_chat_history(document_id: str):
+        owner_google_sub = get_jwt_identity()
+        try:
+            get_owner_document(owner_google_sub, document_id)
+        except DocumentServiceError as err:
+            return _error_response(err.code, err.message, err.status_code)
+
+        try:
+            deleted_count = clear_chat_history_by_owner(owner_google_sub, document_id)
+        except sqlite3.Error:
+            return _error_response("storage_error", "Unable to clear chat history.", 500)
+
+        return _success_response({"cleared": True, "deleted_messages": deleted_count}, 200)
 
     # ---------- Deprecated Legacy Endpoints ----------
     @app.route("/upload_pdf", methods=["POST"])
