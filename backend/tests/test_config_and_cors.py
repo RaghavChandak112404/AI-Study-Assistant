@@ -87,3 +87,38 @@ def test_db_isolation_does_not_use_real_backend_data(app, tmp_path: Path):
     assert str(tmp_path.resolve()) in str(db_path)
     assert "backend\\data\\users.db" not in str(db_path).lower()
     assert "backend/data/users.db" not in str(db_path).lower()
+
+
+def test_health_endpoint_ok_and_secret_free(client):
+    resp = client.get("/health")
+    assert resp.status_code == 200
+    body = resp.get_json()
+    assert body == {"status": "ok"}
+
+
+def test_trust_proxy_count_validation(tmp_path: Path):
+    base = {
+        "JWT_SECRET": TEST_JWT_SECRET,
+        "GOOGLE_CLIENT_ID": TEST_GOOGLE_CLIENT_ID,
+        "DATA_DIR": str(tmp_path / "data"),
+    }
+    cfg = load_config(env={**base, "TRUST_PROXY_COUNT": "1"}, load_dotenv_file=False)
+    assert cfg.trust_proxy_count == 1
+    assert cfg.debug is False
+
+    for bad in ("-1", "abc", "9"):
+        with pytest.raises(ConfigError):
+            load_config(env={**base, "TRUST_PROXY_COUNT": bad}, load_dotenv_file=False)
+
+
+def test_cors_multiple_https_origins_without_trailing_slash(tmp_path: Path):
+    cfg = load_config(
+        env={
+            "JWT_SECRET": TEST_JWT_SECRET,
+            "GOOGLE_CLIENT_ID": TEST_GOOGLE_CLIENT_ID,
+            "DATA_DIR": str(tmp_path / "data"),
+            "CORS_ORIGINS": "https://study.pages.dev/, https://preview.study.pages.dev",
+        },
+        load_dotenv_file=False,
+    )
+    assert cfg.cors_origins == ("https://study.pages.dev", "https://preview.study.pages.dev")

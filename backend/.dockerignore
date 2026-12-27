@@ -1,0 +1,27 @@
+# Never bake secrets, virtual environments, caches, tests, or user data into the image.
+.env
+.env.*
+!.env.example
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+data/
+uploads/
+storage/
+*.db
+*.sqlite
+*.sqlite3
+*.pkl
+*.bak
+*.phase1a-backup
+tests/
+frontend/
+.git/
+.gitignore
+*.md

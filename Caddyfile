@@ -1,0 +1,38 @@
+# ==============================================================================
+# Caddyfile — Automatic HTTPS Reverse Proxy for AI Study Assistant Backend
+# Set BACKEND_DOMAIN in root .env (e.g. your-name.duckdns.org).
+# Caddy automatically provisions & renews Let's Encrypt TLS certificates.
+# ==============================================================================
+
+{$BACKEND_DOMAIN} {
+	# Match backend MAX_REQUEST_CONTENT_LENGTH (10 MB PDF + multipart overhead).
+	request_body {
+		max_size 11MB
+	}
+
+	# Minimal security headers (CORS is enforced strictly by Flask allowlist).
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	# Proxy API traffic to the private backend container (no directory listings).
+	reverse_proxy backend:5000 {
+		transport http {
+			dial_timeout 10s
+			response_header_timeout 120s
+			read_timeout 120s
+			write_timeout 120s
+		}
+		health_uri /health
+		health_interval 30s
+		health_timeout 5s
+	}
+
+	log {
+		output stdout
+		format json
+	}
+}

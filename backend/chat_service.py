@@ -586,7 +586,7 @@ def answer_document_question(
     persist_history: bool = True,
 ) -> dict[str, Any]:
     """Run owner-scoped study-aware & citation-grounded single-document chat."""
-    # Step 1: Verify ownership strictly before retrieval, history access, or any Gemini call.
+    # Verify ownership before retrieval, history access, or Gemini calls.
     doc = get_document_by_id_and_owner(document_id, owner_google_sub)
     if doc is None:
         raise ChatServiceError("document_not_found", "Document not found.", 404)
@@ -598,7 +598,7 @@ def answer_document_question(
             409,
         )
 
-    # Step 1b: Optional idempotency check for duplicate submissions.
+    # Optional idempotency check for duplicate submissions.
     clean_req_id = (
         client_request_id.strip()[:64]
         if isinstance(client_request_id, str) and client_request_id.strip()
@@ -646,7 +646,7 @@ def answer_document_question(
         )
         history_msgs = _filter_complete_history(raw_history)[-history_context_messages:]
 
-    # Step 2: Classify study intent/mode BEFORE running retrieval gating.
+    # Classify study intent/mode before running retrieval gating.
     decision = classify_intent(question, history=history_msgs, last_mode_hint=last_mode_hint)
     # Safe observability: never log document text, questions, or user identifiers.
     logger.info(
@@ -662,7 +662,7 @@ def answer_document_question(
     all_doc_chunks = get_chunks_for_document_and_owner(document_id, owner_google_sub)
     use_broad_coverage = decision.effective_mode in STUDY_BROAD_MODES
 
-    # Step 3: Build context using the right strategy for the classified mode.
+    # Build context using the strategy for the classified mode.
     coverage_meta: dict[str, Any] | None = None
     candidates: list[dict[str, Any]] = []
     chunks_considered = 0
@@ -816,7 +816,7 @@ def answer_document_question(
             "similarity_threshold": round(float(similarity_threshold), 4),
         }
 
-    # Step 4: Pre-Gemini abstention strictly for factual QA / document-only requests.
+    # Pre-Gemini abstention strictly for factual QA / document-only requests.
     is_strict_qa = decision.effective_mode == MODE_FACTUAL_QA or decision.document_only
     if not supplied_citations and is_strict_qa:
         conv_id_out, msg_id_out = _persist_turn(
@@ -848,7 +848,7 @@ def answer_document_question(
             "message_id": msg_id_out,
         }
 
-    # Step 5: Build mode-appropriate system instruction & prompt, then invoke Gemini.
+    # Build mode-appropriate system instruction and prompt, then invoke Gemini.
     history_block = format_history_block(history_msgs) if decision.is_followup or history_msgs else ""
     if decision.effective_mode == MODE_FACTUAL_QA:
         sys_inst = SYSTEM_INSTRUCTION
@@ -896,7 +896,7 @@ def answer_document_question(
             )
         raise ChatServiceError(err.code, err.message, err.status_code) from None
 
-    # Step 6: Server-side citation validation.
+    # Validate citations server-side against supplied chunks.
     if decision.effective_mode == MODE_FACTUAL_QA:
         final_answer, grounded, abstained, citations = validate_answer_and_citations(
             raw_answer=raw_answer,

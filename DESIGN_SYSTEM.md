@@ -1,7 +1,6 @@
 # AI Study Assistant — Design System & Phase A Brief
 
-> **Status:** Design Phase A deliverable — **awaiting explicit user approval** before Design Phase B begins.
-> **Scope rule:** Individual pages (`Dashboard`, `LibraryPage`, `ChatPage`, `RecommendPage`, `AccountPage`, `LoginPage`) are **not** redesigned in Phase A. Only this brief, the locked CSS token layer, the component inventory, and the shared app shell foundation are delivered here.
+> **Status:** Design Phase A brief (historical record). **Design Phase B finalized and shipped** Dark Archive (`:root`) as the default theme, Light Paper (`html.light`) as a first-class toggleable theme, and self-hosted Fontsource Variable fonts (`Fraunces`, `Inter`, `JetBrains Mono`) in `frontend/src/index.css` and `frontend/src/main.jsx`. See commit `9e4a818` and root `README.md` for the current implementation.
 
 ---
 

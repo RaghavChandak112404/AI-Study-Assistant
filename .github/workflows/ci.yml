@@ -1,0 +1,145 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+    branches: [master, main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend-tests:
+    name: Backend Offline Tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements-dev.txt
+
+      - name: Install backend dependencies
+        run: python -m pip install -r requirements-dev.txt
+
+      - name: Run offline pytest suite
+        run: pytest tests -m "not live_model and not live_gemini" -v
+
+      - name: Verify production config rejects missing secret & wildcard CORS
+        run: |
+          python -c "
+          import tempfile
+          from config import ConfigError, load_config
+          with tempfile.TemporaryDirectory() as d:
+              try:
+                  load_config(env={'GOOGLE_CLIENT_ID': 'x.apps.googleusercontent.com', 'DATA_DIR': d}, load_dotenv_file=False)
+                  raise SystemExit('Expected ConfigError for missing JWT_SECRET')
+              except ConfigError:
+                  pass
+              try:
+                  load_config(env={'JWT_SECRET': 'a'*40, 'GOOGLE_CLIENT_ID': 'x.apps.googleusercontent.com', 'DATA_DIR': d, 'CORS_ORIGINS': '*'}, load_dotenv_file=False)
+                  raise SystemExit('Expected ConfigError for wildcard CORS')
+              except ConfigError:
+                  pass
+          print('Config safety checks passed')
+          "
+
+  frontend-build:
+    name: Frontend Tests & Build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run unit tests
+        run: node --test tests/phase_b_utils.test.mjs
+
+      - name: Build production bundle
+        run: npm run build
+
+      - name: Verify SPA fallback & headers exist in dist
+        run: |
+          test -f dist/_redirects
+          test -f dist/_headers
+          grep -q "/index.html 200" dist/_redirects
+
+  security-hygiene:
+    name: Sensitive File & Hygiene Audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Ensure no secrets, databases, or generated artifacts are tracked
+        run: |
+          if git ls-files | grep -E '(^|/)\.env$|\.db$|\.sqlite|backend/data/|\.venv/|venv/|node_modules/|__pycache__/|\.bak$|\.phase1a-backup$|\.pkl$|^frontend/dist/'; then
+            echo "ERROR: Forbidden sensitive/generated file tracked in Git."
+            exit 1
+          fi
+          echo "Tracked sensitive-file check passed."
+
+      - name: Check frontend for unsafe HTML or external Google Fonts
+        run: |
+          if grep -rnE 'dangerouslySetInnerHTML|fonts\.googleapis\.com|fonts\.gstatic\.com' frontend/src frontend/index.html; then
+            echo "ERROR: Disallowed unsafe HTML or external Google Fonts reference found."
+            exit 1
+          fi
+          echo "Frontend security check passed."
+
+  docker-validate:
+    name: Docker Compose & ARM64 Build Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate Docker Compose config (dummy placeholders)
+        run: |
+          cat <<'EOF' > .env.ci
+          BACKEND_DOMAIN=example.duckdns.org
+          EOF
+          cat <<'EOF' > backend/.env
+          JWT_SECRET=ci-placeholder-not-a-real-secret-0123456789abcdef
+          GOOGLE_CLIENT_ID=ci-placeholder.apps.googleusercontent.com
+          CORS_ORIGINS=https://example.pages.dev
+          EOF
+          docker compose --env-file .env.ci config -q
+          rm -f .env.ci backend/.env
+
+      - name: Set up QEMU for ARM64
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Check backend Dockerfile syntax & ARM64 build (no push)
+        uses: docker/build-push-action@v6
+        with:
+          context: ./backend
+          file: ./backend/Dockerfile
+          platforms: linux/arm64
+          push: false
+          provenance: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

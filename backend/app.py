@@ -12,6 +12,7 @@ from flask_jwt_extended import (
 )
 import requests
 from werkzeug.exceptions import RequestEntityTooLarge
+from werkzeug.middleware.proxy_fix import ProxyFix
 
 from auth_service import GoogleAuthError, verify_google_id_token
 from chat_service import ChatServiceError, answer_document_question
@@ -19,6 +20,7 @@ from config import AppConfig, load_config
 from db import (
     clear_chat_history_by_owner,
     close_db,
+    get_db,
     get_document_pages_by_owner,
     get_user_by_sub,
     init_db,
@@ -189,6 +191,7 @@ def create_app(
     app.config["DB_PATH"] = str(cfg.db_path)
     app.config["CORS_ORIGINS"] = list(cfg.cors_origins)
     app.config["DEBUG"] = cfg.debug
+    app.config["TRUST_PROXY_COUNT"] = cfg.trust_proxy_count
     app.config["GEMINI_API_KEY"] = cfg.gemini_api_key
     app.config["GEMINI_MODEL"] = cfg.gemini_model
     app.config["GEMINI_TIMEOUT_SECONDS"] = cfg.gemini_timeout_seconds
@@ -221,6 +224,15 @@ def create_app(
     if overrides:
         app.config.update(overrides)
 
+    trust_proxy_count = int(app.config.get("TRUST_PROXY_COUNT", 0) or 0)
+    if trust_proxy_count > 0:
+        app.wsgi_app = ProxyFix(
+            app.wsgi_app,
+            x_for=trust_proxy_count,
+            x_proto=trust_proxy_count,
+            x_host=trust_proxy_count,
+        )
+
     CORS(
         app,
         resources={r"/*": {"origins": list(app.config["CORS_ORIGINS"])}},
@@ -234,6 +246,15 @@ def create_app(
     with app.app_context():
         init_db()
     app.teardown_appcontext(close_db)
+
+    # ---------- Health Check (Unauthenticated, Secret-Free) ----------
+    @app.route("/health", methods=["GET"])
+    def health():
+        try:
+            get_db().execute("SELECT 1").fetchone()
+        except sqlite3.Error:
+            return jsonify({"status": "error"}), 503
+        return jsonify({"status": "ok"}), 200
 
     # ---------- Google-Only Auth ----------
     @app.route("/auth/google", methods=["POST"])

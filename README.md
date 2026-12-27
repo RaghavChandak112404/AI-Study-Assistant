@@ -1,168 +1,161 @@
 # AI Study Assistant
 
-AI Study Assistant is a local-first full-stack web application for uploading PDFs and asking **citation-grounded questions** strictly against your own documents.
+AI Study Assistant is a full-stack web application for uploading PDFs and studying directly from your own documents with **citation-grounded Q&A**, **study-intelligence modes**, **persistent per-document chat history**, **secure PDF download**, and **privacy-preserving study recommendations**.
 
-> **Current milestone:** Phase 5.5.1 (Enhanced Recommendations — Phrase Extraction & Tavily Web Search) — Google-only authentication, owner-scoped PDF ingestion and management, page-aware text extraction, per-document FAISS indexing, hybrid dense + lexical retrieval with a calibrated abstention gate, single-document Gemini Q&A with server-validated citations, privacy-preserving phrase-based YouTube + Tavily recommendations (`POST /recommend`) with explainable reasons, caching, and rate limiting. Visual redesign, Docker/CI, and cloud deployment are planned for later phases.
+> **Status:** Application features, editorial UI redesign (Dark Archive + Light Paper), Docker/Caddy/Cloudflare Pages hosting preparation, and GitHub Actions CI are complete in the repository. **Public deployment has not been performed yet** — see [DEPLOYMENT.md](DEPLOYMENT.md) for the exact step-by-step setup.
 
 ## Architecture & Tech Stack
-- **Frontend (`frontend/`):** React 18, Vite 5, React Router 7, Axios, Google Identity Services (GIS)
-- **Backend (`backend/`):** Flask 3, Flask-JWT-Extended, Flask-CORS, `google-auth`, PyMuPDF (`pymupdf`)
-- **Database:** SQLite (`DATA_DIR/users.db`, defaulting to `backend/data/users.db`) with `users`, `documents`, `document_pages`, and `chunks` tables
+- **Frontend (`frontend/`):** React 18, Vite 5, React Router 7, Axios, Google Identity Services (GIS), `lucide-react`, `react-markdown` + `remark-gfm` + `rehype-sanitize`, self-hosted Fontsource Variable fonts (`Fraunces`, `Inter`, `JetBrains Mono`)
+- **Backend (`backend/`):** Flask 3, Flask-JWT-Extended, Flask-CORS, `google-auth`, PyMuPDF (`pymupdf`), Gunicorn (production WSGI via `backend/wsgi.py`)
+- **Database:** SQLite (`DATA_DIR/users.db`, defaulting to `backend/data/users.db`) with `users`, `documents`, `document_pages`, `chunks`, `chat_conversations`, and `chat_messages` tables (`PRAGMA foreign_keys = ON`)
 - **Retrieval & Indexing (`backend/retrieval/`):** Thin custom modules (no LangChain, no pickle) — deterministic page-preserving character chunker (`900` chars / `100` overlap), `sentence-transformers/all-MiniLM-L6-v2` (384-dim, L2-normalized), per-document FAISS `IndexFlatIP` with SHA-256 checksummed JSON `manifest.json`, and split direct-vs-synonym BM25+ lexical scoring fused via weighted Reciprocal Rank Fusion (`k=60`)
-- **Answer Generation:** Official `google-genai` SDK (`gemini-3.5-flash-lite` default) with untrusted `<source>` delimiter escaping, Phase 4.3 calibrated 4-clause abstention gate, and server-side citation validation
-- **Tests:** Offline `pytest` suite (`backend/tests/`) plus optional live model/Gemini markers
+- **Answer Generation & Study Modes:** Official `google-genai` SDK (`gemini-3.5-flash-lite` default), deterministic intent/mode layer (`backend/study_modes.py`), untrusted delimiter escaping, calibrated abstention gate for factual QA, and server-side citation validation
+- **Hosting Architecture (Prepared, Not Yet Deployed):** Cloudflare Pages (frontend) + Oracle Cloud Always Free ARM64 VM (`2 OCPU / 12 GB`) running Docker Compose + Gunicorn + Caddy auto-HTTPS + DuckDNS (backend)
+- **Tests & CI:** Offline `pytest` suite (`backend/tests/`), Node built-in frontend unit tests (`frontend/tests/phase_b_utils.test.mjs`), and least-privilege GitHub Actions workflow (`.github/workflows/ci.yml`)
 
-## Implemented Features vs Future Work
+## Implemented Features
+- **Authentication & Isolation:** Google-only Sign-In via GIS; backend verifies Google ID tokens (`google-auth`, `email_verified=true`), keys accounts by `google_sub`, and issues a separate app JWT (`1 hour` default expiry). Missing and cross-user resource IDs return identical `404` responses.
+- **Persistent Document Library:** Owner-scoped PDF upload (`<= 10 MB`, `<= 100` pages), duplicate detection (`(owner_google_sub, sha256)`), page-aware extraction (1-indexed physical pages preserved), FAISS indexing, filename search/filtering, honest upload/processing lifecycle UI, safe deletion with cascade cleanup, and **authenticated original PDF download** (`GET /documents/<id>/download`).
+- **Citation-First AI Workspace:** Three-pane desktop layout (collapsible document rail, editorial reading stream with sanitized Markdown + clickable inline `[C1]` markers + hover preview, and clamped/expandable source panel) with mobile slide-over drawers.
+- **Study Intelligence (`backend/study_modes.py`):** Deterministic intent/mode layer distinguishing `summary`, `notes`, `quiz`, `flashcards`, `comparison`, `synthesis`, `example`, `explanation` (`simple` / `deep` / `step_by_step`), contextual `followup`, and strict `factual_qa`. Broad-coverage modes sample evenly across physical pages and explicitly disclose incomplete coverage on large documents. Educational explanations separate `From your document` (cited) from `Additional explanation` (uncited); factual QA and document-only prompts retain strict abstention.
+- **Persistent Per-Document Chat:** SQLite-backed conversations restored on refresh and document switch (`GET/DELETE /documents/<id>/chat/history`), pagination, `client_request_id` idempotency, contextual follow-up history, inline-confirmed **Clear chat**, and cascade deletion when a PDF is removed.
+- **Privacy-Safe Recommendations (`POST /recommend`):** Source-weighted multiword phrase extraction (`title > headings > repeated body concepts`), conversational task/scope filtering so instructions never contaminate search queries, YouTube Data API v3 + Tavily Search API with bounded 1-step fallback, TTL cache, and per-user rate limiting. External providers receive only short derived phrases (`<= 80` chars, `<= 8` terms).
+- **UI Design System:** Approved **Dark Archive** default and first-class **Light Paper** theme with zero-flash persistence, self-hosted fonts (zero Google Fonts network requests), accessible landmarks, keyboard navigation, and `prefers-reduced-motion` support.
 
-### Implemented (MVP through Phase 5.5)
-- Google-only Sign-In via GIS; backend cryptographically verifies Google ID tokens (`google-auth`, `email_verified=true`), keys accounts by `google_sub`, and issues a separate application JWT (`1 hour` default expiry)
-- Owner-scoped PDF upload, duplicate detection (`(owner_google_sub, sha256)`), listing, detail, and deletion (`POST/GET /documents`, `GET/DELETE /documents/<id>`)
-- Page-aware PDF text extraction (1-indexed physical pages preserved; empty pages kept with warnings)
-- Per-document chunking, embeddings, and tamper-checked FAISS `IndexFlatIP` indexing (`DATA_DIR/indexes/`)
-- Single-document grounded chat (`POST /documents/<id>/chat`) with hybrid retrieval, skill-presence/paraphrase normalization, calibrated abstention gate, server-built citations (`[C1]`, filename, page number, excerpt), narrow listed-skill answering policy, and clear separation between grounded answers, abstentions, and technical errors
-- Dashboard overview (document counts + recent docs), Library management (honest status/index badges, inline delete confirmation, retry/refresh), and Chat workspace (document selection with unavailable docs disabled and explained, validation, retry, non-persistent history notice)
-- Baseline keyboard navigation, semantic landmarks, labels, visible focus outlines, and `aria-live` / `role="alert"` status announcements
-- **Enhanced Recommendations (`backend/recommend_service.py`):** Deterministic phrase-based topic extraction (titles/headings/bigrams/trigrams; generic standalone words suppressed) from owned documents / in-memory session questions / manual topic, strict outbound privacy boundary (`<= 80` chars, `<= 8` terms), YouTube Data API v3 + Tavily Search API (`include_domains` curated study-site list), phrase-grounded `"why this"` reasons (generic-word-only matches excluded), URL/HTML sanitization, bounded in-memory TTL cache, and per-user in-memory rate limiting
-
-### Not Implemented / Planned Later
-- Visual redesign / new design system
-- Docker, CI/CD, and cloud hosting/deployment (not deployed publicly yet)
+### Not Implemented / Out of Scope
+- Live public deployment (prepared in repo; not deployed yet)
 - OCR for scanned/image-only PDFs
-- Chat conversation persistence, multi-turn memory, streaming, or multi-document chat
+- Multi-document cross-file chat or streaming responses
 - Password-based authentication (removed)
 
 ## Project Structure
 ```text
+.github/workflows/ci.yml   # Offline tests, build, hygiene, Compose & ARM64 build-check
+Caddyfile                  # Auto-HTTPS reverse proxy (11 MB limit, 120s timeouts)
+DEPLOYMENT.md              # Oracle ARM64 + DuckDNS + Caddy + Cloudflare Pages guide
+DESIGN_SYSTEM.md           # Design brief, tokens, and component inventory
+docker-compose.yml         # Private backend + Caddy + persistent study_data volume
+.env.docker.example        # Root Compose BACKEND_DOMAIN placeholder
 backend/
-  app.py                 # Flask app factory, JWT/CORS setup, API routes
-  auth_service.py        # Google ID token verification
-  config.py              # Validated env config (no hardcoded secrets)
-  db.py                  # SQLite schema & owner-scoped queries
-  document_service.py    # Upload validation, storage, lifecycle, delete
-  pdf_extractor.py       # PyMuPDF page-aware extractor
-  chat_service.py        # Hybrid gate, context builder, prompt, citation validator
-  gemini_client.py       # google-genai SDK wrapper & error mapping
-  recommend_service.py   # Privacy-safe YouTube & Tavily recommendations, cache & rate limit
-  retrieval/             # Chunker, embedder, FAISS store, lexical BM25+, search, eval
-  tests/                 # Offline pytest suite + synthetic eval fixtures
-  CHAT_API.md            # Chat API & gate contract details
+  Dockerfile               # Native linux/arm64 non-root Gunicorn image
+  .dockerignore            # Excludes secrets, .venv, data, tests, frontend
+  app.py                   # Flask app factory, /health, JWT/CORS, API routes
+  auth_service.py          # Google ID token verification
+  config.py                # Validated env config (no hardcoded secrets)
+  db.py                    # SQLite schema, additive migration & owner-scoped queries
+  document_service.py      # Upload, storage, download validation, lifecycle, delete
+  pdf_extractor.py         # PyMuPDF page-aware extractor
+  study_modes.py           # Intent/mode layer, broad sampling & mode prompts
+  chat_service.py          # Hybrid gate, study routing, persistence & citation validation
+  gemini_client.py         # google-genai SDK wrapper & error mapping
+  recommend_service.py     # Privacy-safe YouTube & Tavily recommendations
+  wsgi.py                  # Gunicorn WSGI entry point
+  requirements.txt         # Runtime dependencies
+  requirements-prod.txt    # Runtime + pinned gunicorn for Docker
+  requirements-dev.txt     # Runtime + pinned pytest for tests
+  CHAT_API.md              # Chat API, gate & study mode contract details
+  retrieval/               # Chunker, embedder, FAISS store, lexical BM25+, search, eval
+  tests/                   # Offline pytest suite + synthetic eval fixtures
 frontend/
+  public/                  # Cloudflare Pages _redirects (SPA fallback) & _headers
   src/
-    api.js               # Axios client, 401 expiry handler, readiness/PDF helpers
-    App.jsx              # Auth-gated routing, session check, fallback page
-    components/          # Sidebar, Topbar, Background
-    pages/               # LoginPage, Dashboard, LibraryPage, ChatPage, AccountPage
+    api.js                 # Axios client, 401 handler, readiness & PDF validation helpers
+    App.jsx                # Auth-gated routing, theme state, scoped recent questions
+    index.css              # Dark Archive + Light Paper tokens & component styles
+    components/            # Sidebar, Topbar, PageHeader, MarkdownAnswer, StatusBadge, Skeleton, EmptyState
+    pages/                 # LoginPage, Dashboard, LibraryPage, ChatPage, RecommendPage, AccountPage
+    utils/                 # Pure citation & recommendation-scoping helpers
+  tests/                   # Node built-in frontend unit tests
 ```
 
 ## Prerequisites
-- Python `3.12` (with existing `backend/.venv` or a fresh virtual environment)
-- Node.js `18+` and `npm`
-- A Google Cloud OAuth 2.0 Web Application Client ID with authorised JavaScript origins:
-  - `http://localhost:5173`
-  - `http://127.0.0.1:5173`
-- A Google AI Studio Gemini API key (required for live chat responses; offline tests do not need it)
+- Python `3.12`
+- Node.js `18+` (CI uses `22`) and `npm`
+- Google Cloud OAuth 2.0 Web Application Client ID (local origins: `http://localhost:5173`, `http://127.0.0.1:5173`)
+- Google AI Studio Gemini API key (required for live chat; offline tests do not need it)
 
-## Configuration & Environment Variables
-Copy the blank templates before running locally:
-- `backend/.env.example` → `backend/.env`
-- `frontend/.env.example` → `frontend/.env`
+## Environment Variables
+Copy the blank templates before running locally (`backend/.env.example` → `backend/.env`, `frontend/.env.example` → `frontend/.env`). Never commit real `.env` files, databases, or `DATA_DIR`.
 
-Never commit `.env` files, database files, or `DATA_DIR`.
-
-### Backend (`backend/.env`, verified from `backend/config.py`)
+### Backend (`backend/.env`, matches `backend/config.py`)
 | Variable | Purpose | Default / Requirement |
 |---|---|---|
-| `JWT_SECRET` | Secret signing key for app JWTs | **Required** (≥ 32 chars; e.g. `python -c "import secrets; print(secrets.token_urlsafe(48))"`) |
-| `GOOGLE_CLIENT_ID` | Expected OAuth audience for Google ID tokens | **Required** (must match `VITE_GOOGLE_CLIENT_ID`) |
+| `JWT_SECRET` | Secret signing key for app JWTs | **Required** (≥ 32 chars) |
+| `GOOGLE_CLIENT_ID` | Expected OAuth audience for Google ID tokens | **Required** (matches `VITE_GOOGLE_CLIENT_ID`) |
 | `GEMINI_API_KEY` | Gemini API key (server-side only) | Required for live chat |
 | `GEMINI_MODEL` | Gemini model ID | `gemini-3.5-flash-lite` |
-| `GEMINI_TIMEOUT_SECONDS` | Bounded provider request timeout | `25.0` (`(0, 120]`) |
-| `DATA_DIR` | Directory for `users.db`, `uploads/`, `indexes/` | `backend/data` |
+| `GEMINI_TIMEOUT_SECONDS` | Provider request timeout | `25.0` (`(0, 120]`) |
+| `DATA_DIR` | Storage path for `users.db`, `uploads/`, `indexes/` | `backend/data` (Docker: `/data`) |
 | `CORS_ORIGINS` | Comma-separated explicit allowed origins (no `*`) | `http://localhost:5173,http://127.0.0.1:5173` |
-| `JWT_ACCESS_TOKEN_EXPIRES_SECONDS` | App JWT lifetime in seconds | `3600` |
-| `HOST` / `PORT` / `FLASK_DEBUG` | Server bind address, port, debug mode | `127.0.0.1` / `5000` / `false` |
-| `RETRIEVAL_SIMILARITY_THRESHOLD` | Dense cosine similarity threshold | `0.35` (`[0, 1]`) |
-| `RETRIEVAL_LEXICAL_MIN_BM25` | Direct BM25+ lexical threshold | `1.5` (`[0, 100]`) |
-| `RETRIEVAL_LEXICAL_MIN_COVERAGE` | Minimum direct query-term coverage | `0.5` (`[0, 1]`) |
-| `RETRIEVAL_RRF_K` | Reciprocal Rank Fusion constant | `60` |
-| `RETRIEVAL_DENSE_WEIGHT` / `RETRIEVAL_LEXICAL_WEIGHT` | RRF weights | `0.5` / `0.5` |
+| `JWT_ACCESS_TOKEN_EXPIRES_SECONDS` | App JWT lifetime | `3600` |
+| `HOST` / `PORT` / `FLASK_DEBUG` | Bind address, port, debug mode | `127.0.0.1` / `5000` / `false` |
+| `TRUST_PROXY_COUNT` | Trusted proxy hops for `ProxyFix` | `0` (Docker behind Caddy: `1`) |
+| `RETRIEVAL_SIMILARITY_THRESHOLD` | Dense cosine threshold | `0.35` (`[0, 1]`) |
+| `RETRIEVAL_LEXICAL_MIN_BM25` | Direct BM25+ lexical threshold | `1.5` |
+| `RETRIEVAL_LEXICAL_MIN_COVERAGE` | Direct query-term coverage floor | `0.5` |
+| `RETRIEVAL_RRF_K` / `RETRIEVAL_DENSE_WEIGHT` / `RETRIEVAL_LEXICAL_WEIGHT` | Weighted RRF parameters | `60` / `0.5` / `0.5` |
 | `CHAT_TOP_K_DEFAULT` / `CHAT_TOP_K_MAX` | Retrieved chunks default / max | `5` / `8` |
 | `CHAT_MAX_QUESTION_CHARS` | Max question length | `1000` |
-| `CHAT_MAX_EXCERPT_CHARS` / `CHAT_MAX_CONTEXT_CHARS` | Per-chunk / total prompt excerpt caps | `900` / `4500` |
-| `CHAT_MAX_OUTPUT_TOKENS` | Max Gemini output tokens | `512` |
-| `YOUTUBE_API_KEY`, `TAVILY_API_KEY` | Optional YouTube Data API v3 & Tavily Search API keys (server-side only; blank = `not_configured`). *`GOOGLE_CSE_KEY`/`GOOGLE_CSE_CX` removed in Phase 5.5.1 — Google returned `403 PERMISSION_DENIED: This project does not have the access to Custom Search JSON API.`* | Blank |
+| `CHAT_MAX_EXCERPT_CHARS` / `CHAT_MAX_CONTEXT_CHARS` | Per-chunk / factual-QA context caps | `900` / `4500` |
+| `CHAT_MAX_OUTPUT_TOKENS` | Factual-QA output token cap | `512` |
+| `CHAT_STUDY_MAX_CONTEXT_CHARS` / `CHAT_STUDY_MAX_OUTPUT_TOKENS` | Study-mode context / output caps | `14000` / `1400` |
+| `CHAT_HISTORY_CONTEXT_MESSAGES` | Prior messages sent for follow-ups | `6` |
+| `CHAT_HISTORY_MAX_PAGE_SIZE` / `CHAT_MAX_MESSAGES_PER_CONVERSATION` | History pagination / cap | `100` / `200` |
+| `YOUTUBE_API_KEY`, `TAVILY_API_KEY` | Optional recommendation keys (server-side only; blank = `not_configured`) | Blank |
 | `RECOMMEND_MAX_RESULTS_PER_PROVIDER` | Per-provider result cap (`1..10`) | `5` |
-| `RECOMMEND_CACHE_TTL_SECONDS` | In-memory cache TTL (`0..86400`) | `600` |
-| `RECOMMEND_CACHE_MAX_ENTRIES` | Bounded in-memory cache entries (`1..1024`) | `128` |
-| `RECOMMEND_RATE_LIMIT_REQUESTS` / `RECOMMEND_RATE_LIMIT_WINDOW_SECONDS` | Per-user sliding-window rate limit | `20` / `60` |
-| `RECOMMEND_PROVIDER_TIMEOUT_SECONDS` | Bounded provider read timeout (`(0, 30]`) | `8.0` |
+| `RECOMMEND_CACHE_TTL_SECONDS` / `RECOMMEND_CACHE_MAX_ENTRIES` | In-memory cache TTL / max entries | `600` / `128` |
+| `RECOMMEND_RATE_LIMIT_REQUESTS` / `RECOMMEND_RATE_LIMIT_WINDOW_SECONDS` | Per-user sliding-window limit | `20` / `60` |
+| `RECOMMEND_PROVIDER_TIMEOUT_SECONDS` | Provider read timeout (`(0, 30]`) | `8.0` |
 
-### Frontend (`frontend/.env`, verified from `frontend/.env.example`)
+### Frontend (`frontend/.env`, public values only)
 | Variable | Purpose | Default |
 |---|---|---|
-| `VITE_GOOGLE_CLIENT_ID` | Public GIS Web Client ID | **Required** (must match backend `GOOGLE_CLIENT_ID`) |
-| `VITE_API_BASE_URL` | Flask backend base URL | `http://127.0.0.1:5000` |
-
-## Storage & PDF Limits
-```text
-DATA_DIR/
-  users.db
-  uploads/<sha256(google_sub)>/<document-uuid>.pdf
-  indexes/<sha256(google_sub)>/<document-uuid>/{index.faiss, manifest.json}
-```
-- **Limits:** PDF only (verified by `%PDF-` magic bytes and PyMuPDF), max **10 MB**, max **100 physical pages**.
-- **Rejected uploads:** Empty/non-PDF/corrupt/encrypted PDFs and scanned image-only PDFs (`no_extractable_text`; no OCR).
-- **Mixed PDFs:** Accepted if at least one page has extractable text; empty pages are preserved with warnings.
-- **Duplicates:** Scoped per `(owner_google_sub, sha256)`; re-uploading a `ready` document returns `200` with `duplicate: true`.
-- **Auth & isolation:** Every document and chat endpoint verifies JWT and scopes queries by `google_sub`. Missing and other-user IDs return identical `404` responses.
+| `VITE_GOOGLE_CLIENT_ID` | Public GIS Web Client ID | **Required** (matches `GOOGLE_CLIENT_ID`) |
+| `VITE_API_BASE_URL` | Backend HTTPS origin (no trailing slash) | `http://127.0.0.1:5000` |
 
 ## API Summary
-- `POST /auth/google` — Verify Google ID token and issue app JWT (`access_token`).
+- `GET /health` — Unauthenticated, secret-free health check (`{"status": "ok"}`, checks SQLite `SELECT 1`).
+- `POST /auth/google` — Verify Google ID token and issue app JWT.
 - `GET /me` — Authenticated user profile.
-- `POST /documents` — Upload (`multipart/form-data`, field `file`), extract, and index synchronously (`201` new, `200` duplicate).
-- `GET /documents` — List owned document metadata (no extracted text or paths).
-- `GET /documents/<document_id>` — Owned document metadata + warnings.
-- `DELETE /documents/<document_id>` — Delete owned PDF, extracted pages, chunks, and FAISS index.
-- `POST /documents/<document_id>/chat` — Grounded single-document Q&A (`{ "question": "...", "top_k": 5 }`). See `backend/CHAT_API.md`.
+- `POST /documents` / `GET /documents` / `GET /documents/<id>` / `DELETE /documents/<id>` — Owner-scoped document lifecycle (cascade-deletes pages, chunks, FAISS index, and chat history).
+- `GET /documents/<id>/download` — Authenticated, owner-scoped original PDF download (`nosniff`, `no-store`).
+- `POST /documents/<id>/chat` — Study-aware, citation-grounded single-document chat (supports optional `client_request_id`). See [backend/CHAT_API.md](backend/CHAT_API.md).
+- `GET /documents/<id>/chat/history` / `DELETE /documents/<id>/chat/history` — Paginated restore and Clear Chat.
+- `POST /recommend` — Privacy-safe YouTube + Tavily study recommendations.
 - `POST /upload_pdf`, `POST /ask` — Deprecated (`410 Gone`).
-- `POST /recommend` — Enhanced owner-scoped study recommendations via YouTube Data API v3 + Tavily Search API (`https://api.tavily.com/search`, Bearer auth, `search_depth: "basic"`, curated educational `include_domains`). Accepts `{ "document_id"?, "manual_topic"?, "recent_questions"?, "filter": "all|video|web" }`. Missing keys return `not_configured`; partial failures return available results.
-  - **Privacy boundary:** External providers receive **only** short derived phrase/query strings (`<= 80` chars, `<= 8` terms). Full documents, extracted text/pages/chunks, raw chat questions, personal filenames, emails, `google_sub`, JWTs, document IDs, and API keys are **never** sent externally or logged.
-  - **Cache / rate limit limitations:** Both the TTL cache (keyed only by `(provider, query, filter)`, never caching errors or personalized reasons) and per-user rate limiter are lightweight in-memory structures (per-process only, reset on restart, not shared across WSGI workers).
-  - **Quota safety:** Exactly **1 best cohesive phrase query** per request (YouTube `search.list` = `100` units/call / ~`100`/day free; Tavily basic = `1` credit/call / `1,000`/month free — 3× longer runway than 3 parallel queries), explicit timeouts, zero retries on `429`/quota errors, and deduplication of video IDs and normalized URLs.
-  - **Google CSE deprecation:** `GOOGLE_CSE_KEY` / `GOOGLE_CSE_CX` were removed in Phase 5.5.1 after Google Cloud returned `403 PERMISSION_DENIED ("This project does not have the access to Custom Search JSON API.")` even with the API enabled.
 
 ## Local Setup & Run (Windows PowerShell)
 ```powershell
-# 1. Backend virtual environment & dependencies
+# 1. Backend
 cd backend
 python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-Copy-Item .env.example .env   # then fill in your local values (never commit .env)
-.\.venv\Scripts\python.exe app.py   # starts http://127.0.0.1:5000 (debug off)
+.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+Copy-Item .env.example .env   # fill in local values (never commit)
+.\.venv\Scripts\python.exe app.py
 
 # 2. Frontend (separate terminal)
 cd frontend
 npm install
-Copy-Item .env.example .env   # then set VITE_GOOGLE_CLIENT_ID matching GOOGLE_CLIENT_ID
-npm run dev                   # starts http://localhost:5173
+Copy-Item .env.example .env   # set VITE_GOOGLE_CLIENT_ID matching GOOGLE_CLIENT_ID
+npm run dev
 ```
-
-*(First upload or chat triggers downloading/loading `sentence-transformers/all-MiniLM-L6-v2` into the local Hugging Face cache if not already cached.)*
 
 ## Tests & Build
 ```powershell
-# Backend offline pytest suite (skips live_model and live_gemini markers)
+# Backend offline pytest suite
 backend\.venv\Scripts\python.exe -m pytest backend\tests -m "not live_model and not live_gemini" -v
 
 # Optional live tests (require local model cache / GEMINI_API_KEY)
 backend\.venv\Scripts\python.exe -m pytest backend\tests -m live_model -v
 backend\.venv\Scripts\python.exe -m pytest backend\tests -m live_gemini -v
 
-# Frontend production build
+# Frontend unit tests & production build
+node --test frontend\tests\phase_b_utils.test.mjs
 npm --prefix frontend run build
 ```
 
-Note: Automated frontend tests are not yet configured in `frontend/package.json`.
+## Deployment
+See [DEPLOYMENT.md](DEPLOYMENT.md) for the complete Oracle Always Free ARM64 + Docker Compose + Caddy + DuckDNS + Cloudflare Pages deployment, backup/restore, and rollback guide.
 
 ## Author
 Raghav Chandak

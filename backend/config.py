@@ -14,6 +14,7 @@ DEFAULT_CORS_ORIGINS = (
 DEFAULT_JWT_EXPIRES_SECONDS = 3600
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 5000
+DEFAULT_TRUST_PROXY_COUNT = 0
 MIN_JWT_SECRET_LENGTH = 32
 
 # Centralized Gemini & grounded-chat defaults (Phase 4).
@@ -64,6 +65,7 @@ class AppConfig:
     host: str
     port: int
     debug: bool
+    trust_proxy_count: int
     gemini_api_key: str | None
     gemini_model: str
     gemini_timeout_seconds: float
@@ -201,6 +203,16 @@ def load_config(
     host = _optional_str(source, "HOST") or DEFAULT_HOST
     port = _parse_positive_int(source.get("PORT"), DEFAULT_PORT, "PORT")
     debug = _parse_bool(source.get("FLASK_DEBUG"), default=False)
+    trust_proxy_raw = source.get("TRUST_PROXY_COUNT")
+    if trust_proxy_raw is None or not trust_proxy_raw.strip():
+        trust_proxy_count = DEFAULT_TRUST_PROXY_COUNT
+    else:
+        try:
+            trust_proxy_count = int(trust_proxy_raw.strip())
+        except ValueError as exc:
+            raise ConfigError("TRUST_PROXY_COUNT must be a non-negative integer.") from exc
+        if trust_proxy_count < 0 or trust_proxy_count > 5:
+            raise ConfigError("TRUST_PROXY_COUNT must be between 0 and 5.")
 
     gemini_model = _optional_str(source, "GEMINI_MODEL") or DEFAULT_GEMINI_MODEL
     gemini_timeout_seconds = _parse_float_range(
@@ -373,6 +385,7 @@ def load_config(
         host=host,
         port=port,
         debug=debug,
+        trust_proxy_count=trust_proxy_count,
         gemini_api_key=_optional_str(source, "GEMINI_API_KEY"),
         gemini_model=gemini_model,
         gemini_timeout_seconds=gemini_timeout_seconds,

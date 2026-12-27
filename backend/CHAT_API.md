@@ -62,6 +62,13 @@ Single-document, citation-grounded Q&A implemented with the official **`google-g
 
 Provider calls use `HttpRetryOptions(attempts=1)` (no hidden retries) and never log keys, prompts, excerpts, or raw provider payloads.
 
+## Backend Phase — Study Intelligence & Persistent Chat
+- **Intent/mode layer (`backend/study_modes.py`):** Deterministic classification before retrieval gating supporting `summary`, `notes`, `quiz`, `flashcards`, `comparison`, `synthesis`, `example`, `explanation` (`simple` / `deep` / `step_by_step`), contextual `followup`, and default strict `factual_qa`.
+- **Broad coverage:** `summary`, `notes`, `quiz`, `flashcards`, and `synthesis` sample evenly across physical pages within `CHAT_STUDY_MAX_CONTEXT_CHARS` (`14000`) and return `coverage` metadata (`complete`, `pages_covered`, `pages_total`, `chunks_sent`, `chunks_total`, `truncated`, `disclosure`).
+- **General explanation separation:** Educational `explanation`/`example`/`comparison` requests (when `document_only=False`) separate `### From your document` (cited) from `### Additional explanation` (no citations). Explicit document-only requests and `factual_qa` preserve strict abstention.
+- **Persistence & idempotency:** Conversations/messages persist per `(owner_google_sub, document_id)` in `chat_conversations` / `chat_messages` (cascade-deleted on PDF deletion). Optional `client_request_id` replays completed responses without extra Gemini calls. Provider failures record `status='error'` and are excluded from follow-up context.
+- **History endpoints:** `GET /documents/<document_id>/chat/history?limit=50&before_seq=<int>` and `DELETE /documents/<document_id>/chat/history` (both JWT-protected and owner-scoped).
+
 ## Testing
 ```powershell
 # Default offline test suite

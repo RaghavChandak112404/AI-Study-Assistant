@@ -2,9 +2,11 @@
 .env
 .env.*
 !.env.example
+!.env.docker.example
 **/.env
 **/.env.*
 !**/.env.example
+!**/.env.docker.example
 
 # Databases and local data
 *.db
