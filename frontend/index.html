@@ -2,10 +2,29 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <link rel="icon" type="image/svg+xml" href="/vite.svg" />
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap" rel="stylesheet">
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#141210" />
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23141210'/%3E%3Cpath d='M8 7h9c2.8 0 5 1.8 5 4v14c-.9-.9-2.4-1.5-4-1.5H8V7zm16 2h-1c.6.8 1 1.8 1 3v11.8c-1-.5-2.1-.8-3.3-.8H9v2h11.5c1.3 0 2.5.4 3.5 1V9z' fill='%23D96B4F'/%3E%3C/svg%3E"
+    />
     <title>AI Study Assistant</title>
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem("theme");
+          var root = document.documentElement;
+          if (saved === "light") {
+            root.classList.add("light");
+            var m = document.querySelector('meta[name="theme-color"]');
+            if (m) m.setAttribute("content", "#F6F2EA");
+          } else {
+            root.classList.remove("light");
+          }
+        } catch (e) {}
+      })();
+    </script>
     <script src="https://accounts.google.com/gsi/client" async defer></script>
   </head>
   <body>

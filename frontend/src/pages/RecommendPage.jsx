@@ -1,6 +1,20 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
+import {
+  AlertCircle,
+  Compass,
+  ExternalLink,
+  RefreshCw,
+  Search,
+  Trash2,
+  UploadCloud,
+} from "lucide-react";
 import api, { extractApiError } from "../api";
+import { getEligibleRecentQuestions } from "../utils/recommendations";
+import PageHeader from "../components/PageHeader.jsx";
+import StatusBadge from "../components/StatusBadge.jsx";
+import EmptyState from "../components/EmptyState.jsx";
+import { SkeletonRecommendations } from "../components/Skeleton.jsx";
 
 const MAX_MANUAL_TOPIC_CHARS = 120;
 
@@ -35,68 +49,46 @@ function formatProviderNotice(name, provider) {
   return provider.message || `${name} is temporarily unavailable.`;
 }
 
-function ResourceCard({ item }) {
+function ResourceItem({ item }) {
   const safeUrl = isSafeExternalUrl(item?.url) ? item.url : null;
   const safeThumb = isSafeThumbnailUrl(item?.thumbnail) ? item.thumbnail : null;
   if (!safeUrl) return null;
 
   return (
-    <li className="glass" style={{ padding: 14, borderRadius: 12 }}>
-      <div style={{ display: "flex", gap: 12, alignItems: "flex-start", flexWrap: "wrap" }}>
-        {safeThumb && (
-          <img
-            src={safeThumb}
-            alt=""
-            referrerPolicy="no-referrer"
-            style={{
-              width: 120,
-              height: 68,
-              objectFit: "cover",
-              borderRadius: 8,
-              flexShrink: 0,
-            }}
-          />
-        )}
-        <div style={{ flex: 1, minWidth: 200 }}>
-          <a
-            href={safeUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            style={{ fontWeight: 600, fontSize: 14, color: "var(--accent)", textDecoration: "underline" }}
-          >
-            {item.title || "Untitled resource"}
-          </a>
-          <div style={{ fontSize: 12, color: "var(--muted)", marginTop: 3 }}>
-            {item.source || (item.provider === "youtube" ? "YouTube" : "Web")}
-          </div>
-          {item.description && (
-            <div style={{ fontSize: 13, color: "var(--fg)", opacity: 0.9, marginTop: 6, lineHeight: 1.45 }}>
-              {item.description}
-            </div>
-          )}
-          {item.why_this && (
-            <div
-              style={{
-                marginTop: 8,
-                fontSize: 12,
-                color: "#86efac",
-                padding: "4px 8px",
-                borderRadius: 6,
-                display: "inline-block",
-                background: "rgba(34,197,94,0.10)",
-                border: "1px solid rgba(34,197,94,0.28)",
-              }}
-            >
-              Why this: {item.why_this}
-            </div>
-          )}
+    <li className="rec-item">
+      {safeThumb && (
+        <img
+          src={safeThumb}
+          alt=""
+          referrerPolicy="no-referrer"
+          className="rec-thumb"
+          loading="lazy"
+        />
+      )}
+      <div className="rec-item-body">
+        <a
+          href={safeUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="rec-item-title"
+        >
+          <span>{item.title || "Untitled resource"}</span>
+          <ExternalLink size={12} style={{ flexShrink: 0, opacity: 0.7 }} aria-hidden="true" />
+        </a>
+        <div className="rec-item-source">
+          {item.source || (item.provider === "youtube" ? "YouTube" : "Web")}
         </div>
+        {item.description && <p className="rec-item-desc">{item.description}</p>}
+        {item.why_this && <div className="rec-why">Why this: {item.why_this}</div>}
       </div>
     </li>
   );
 }
 
-export default function RecommendPage({ recentQuestions = [] }) {
+export default function RecommendPage({
+  recentQuestions = [],
+  onRemoveRecentQuestion,
+}) {
   const nav = useNavigate();
   const mountedRef = useRef(true);
   const lastRequestKeyRef = useRef("");
@@ -108,7 +100,8 @@ export default function RecommendPage({ recentQuestions = [] }) {
   const [selectedDocId, setSelectedDocId] = useState("");
   const [manualTopic, setManualTopic] = useState("");
   const [filter, setFilter] = useState("all");
-  const [includeRecent, setIncludeRecent] = useState(recentQuestions.length > 0);
+  // Deliberate opt-in per eligible recent question (never blindly contaminates doc queries).
+  const [selectedQuestionIds, setSelectedQuestionIds] = useState({});
 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -144,7 +137,24 @@ export default function RecommendPage({ recentQuestions = [] }) {
     loadDocuments();
   }, [loadDocuments]);
 
-  const effectiveQuestions = includeRecent && recentQuestions.length > 0 ? recentQuestions : [];
+  const evaluatedQuestions = useMemo(
+    () => getEligibleRecentQuestions(recentQuestions, selectedDocId),
+    [recentQuestions, selectedDocId]
+  );
+
+  // Only pass explicitly opted-in, document-matching, subject-bearing questions.
+  const chosenQuestionTexts = useMemo(
+    () =>
+      evaluatedQuestions
+        .filter((q) => q.eligible && Boolean(selectedQuestionIds[q.id]))
+        .map((q) => q.text),
+    [evaluatedQuestions, selectedQuestionIds]
+  );
+
+  const toggleQuestion = (id) => {
+    setSelectedQuestionIds((prev) => ({ ...prev, [id]: !prev[id] }));
+    lastRequestKeyRef.current = "";
+  };
 
   const runSearch = async ({ force = false } = {}) => {
     const trimmedTopic = manualTopic.trim();
@@ -153,8 +163,8 @@ export default function RecommendPage({ recentQuestions = [] }) {
       setErrorCode("INVALID_INPUT");
       return;
     }
-    if (!selectedDocId && !trimmedTopic && effectiveQuestions.length === 0) {
-      setError("Select a document, enter a topic, or include recent study questions first.");
+    if (!selectedDocId && !trimmedTopic && chosenQuestionTexts.length === 0) {
+      setError("Choose a document, enter a manual topic, or opt in to a substantive recent question.");
       setErrorCode("INVALID_INPUT");
       return;
     }
@@ -163,12 +173,10 @@ export default function RecommendPage({ recentQuestions = [] }) {
       filter,
       ...(selectedDocId ? { document_id: selectedDocId } : {}),
       ...(trimmedTopic ? { manual_topic: trimmedTopic } : {}),
-      ...(effectiveQuestions.length > 0 ? { recent_questions: effectiveQuestions } : {}),
+      ...(chosenQuestionTexts.length > 0 ? { recent_questions: chosenQuestionTexts } : {}),
     };
     const reqKey = JSON.stringify(requestBody);
-    if (!force && reqKey === lastRequestKeyRef.current && result) {
-      return;
-    }
+    if (!force && reqKey === lastRequestKeyRef.current && result) return;
     if (busy) return;
 
     setBusy(true);
@@ -185,12 +193,8 @@ export default function RecommendPage({ recentQuestions = [] }) {
       const code = err.response?.data?.error?.code || "";
       setErrorCode(code);
       setError(extractApiError(err, "Unable to load recommendations right now."));
-      if (errData) {
-        setResult(errData);
-      }
-      if (err.response?.status === 404) {
-        await loadDocuments();
-      }
+      if (errData) setResult(errData);
+      if (err.response?.status === 404) await loadDocuments();
     } finally {
       if (mountedRef.current) setBusy(false);
     }
@@ -208,80 +212,77 @@ export default function RecommendPage({ recentQuestions = [] }) {
   const ctx = result?.context_used || null;
 
   return (
-    <div>
-      <div
-        style={{
-          display: "flex",
-          justifyContent: "space-between",
-          alignItems: "center",
-          gap: 12,
-          flexWrap: "wrap",
-          marginBottom: 14,
-        }}
-      >
-        <h2 style={{ margin: 0 }}>Recommendations</h2>
-        <button type="button" className="btn" onClick={loadDocuments} disabled={loadingDocs}>
-          {loadingDocs ? "Refreshing…" : "Refresh Documents"}
-        </button>
-      </div>
+    <div className="enter-rise">
+      <PageHeader
+        eyebrow="Discovery"
+        title="Recommendations"
+        subtitle="Find YouTube lectures and curated web references from short, privacy-safe phrases derived from your active document or a manual topic."
+        actions={
+          <button
+            type="button"
+            className="btn"
+            onClick={loadDocuments}
+            disabled={loadingDocs}
+          >
+            <RefreshCw size={14} className={loadingDocs ? "spin" : ""} aria-hidden="true" />
+            <span>{loadingDocs ? "Refreshing" : "Refresh"}</span>
+          </button>
+        }
+      />
 
-      <section
-        aria-labelledby="rec-form-heading"
-        className="glass"
-        style={{ padding: 20, borderRadius: 14, maxWidth: 820, marginBottom: 18 }}
-      >
-        <h3 id="rec-form-heading" style={{ marginTop: 0, marginBottom: 6, fontSize: 15 }}>
-          Find study resources
-        </h3>
-        <p style={{ color: "var(--muted)", fontSize: 13, marginTop: 0, marginBottom: 14, lineHeight: 1.45 }}>
-          Only short, privacy-safe topic terms are sent to YouTube or Web Search — never your full
-          documents, excerpts, personal details, or raw chat questions.
-        </p>
+      {/* Search & Context Scoping Form */}
+      <section className="panel rec-controls-panel" aria-labelledby="rec-form-heading">
+        <h2 id="rec-form-heading" className="sr-only">
+          Recommendation search context
+        </h2>
 
         {docsError && (
-          <div role="alert" style={{ fontSize: 13, color: "#ff9b9b", marginBottom: 12 }}>
-            {docsError}{" "}
-            <button type="button" className="btn" style={{ marginLeft: 8 }} onClick={loadDocuments}>
-              Retry
-            </button>
+          <div className="banner banner-error" role="alert" style={{ marginBottom: "var(--space-4)" }}>
+            <AlertCircle className="banner-icon" size={16} aria-hidden="true" />
+            <div className="banner-body">
+              <div>{docsError}</div>
+              <div className="banner-actions">
+                <button type="button" className="btn btn-sm" onClick={loadDocuments}>
+                  Retry
+                </button>
+              </div>
+            </div>
           </div>
         )}
 
-        <form onSubmit={handleSubmit} style={{ display: "grid", gap: 12 }}>
+        <form onSubmit={handleSubmit} className="rec-form-grid">
           <div>
-            <label
-              htmlFor="rec-doc-select"
-              style={{ display: "block", fontSize: 12, color: "var(--muted)", marginBottom: 6 }}
-            >
-              Document context (optional)
+            <label htmlFor="rec-doc-select" className="field-label">
+              Active Document Context
             </label>
             <select
               id="rec-doc-select"
-              className="input"
+              className="select"
               value={selectedDocId}
               disabled={busy || loadingDocs}
               onChange={(e) => {
                 setSelectedDocId(e.target.value);
+                setSelectedQuestionIds({});
                 lastRequestKeyRef.current = "";
               }}
             >
-              <option value="">None — use manual topic only</option>
+              <option value="">None — manual topic only</option>
               {docs.map((d) => (
                 <option key={d.id} value={d.id}>
-                  {d.filename} ({d.page_count} page{d.page_count === 1 ? "" : "s"})
+                  {d.filename} ({d.page_count} {d.page_count === 1 ? "page" : "pages"})
                 </option>
               ))}
             </select>
             {!loadingDocs && docs.length === 0 && (
-              <div style={{ fontSize: 12, color: "var(--muted)", marginTop: 6 }}>
-                No uploaded documents yet. You can still search by manual topic below, or{" "}
+              <div className="field-hint" style={{ marginTop: 6 }}>
+                No uploaded documents yet. Search by manual topic, or{" "}
                 <button
                   type="button"
-                  className="btn"
-                  style={{ padding: "2px 8px", fontSize: 12 }}
+                  className="btn btn-ghost btn-sm"
+                  style={{ padding: "0 4px", minHeight: "auto", textDecoration: "underline" }}
                   onClick={() => nav("/library")}
                 >
-                  upload a PDF in My Library
+                  upload a PDF
                 </button>
                 .
               </div>
@@ -289,19 +290,36 @@ export default function RecommendPage({ recentQuestions = [] }) {
           </div>
 
           <div>
-            <label
-              htmlFor="rec-manual-topic"
-              style={{ display: "block", fontSize: 12, color: "var(--muted)", marginBottom: 6 }}
+            <label htmlFor="rec-filter" className="field-label">
+              Sources
+            </label>
+            <select
+              id="rec-filter"
+              className="select"
+              value={filter}
+              disabled={busy}
+              onChange={(e) => {
+                setFilter(e.target.value);
+                lastRequestKeyRef.current = "";
+              }}
             >
-              Manual topic (optional if a document is selected · max {MAX_MANUAL_TOPIC_CHARS} chars)
+              <option value="all">YouTube &amp; Web</option>
+              <option value="video">YouTube only</option>
+              <option value="web">Web only</option>
+            </select>
+          </div>
+
+          <div className="rec-form-full">
+            <label htmlFor="rec-manual-topic" className="field-label">
+              Manual Topic (overrides inferred document context)
             </label>
             <input
               id="rec-manual-topic"
               type="text"
               className="input"
               maxLength={MAX_MANUAL_TOPIC_CHARS}
-              placeholder="e.g., FAISS vector indexing, Flask REST APIs, dynamic programming"
-              aria-describedby={error ? "rec-error-msg" : "rec-topic-count"}
+              placeholder="e.g., reinforcement learning, collaborative filtering, FAISS indexing"
+              aria-describedby={error ? "rec-error-msg" : "rec-topic-hint"}
               value={manualTopic}
               disabled={busy}
               onChange={(e) => {
@@ -313,154 +331,221 @@ export default function RecommendPage({ recentQuestions = [] }) {
                 }
               }}
             />
-            <div id="rec-topic-count" style={{ fontSize: 12, color: "var(--muted)", marginTop: 4 }}>
-              {manualTopic.length}/{MAX_MANUAL_TOPIC_CHARS}
+            <div
+              id="rec-topic-hint"
+              className="field-hint"
+              style={{ marginTop: 6, display: "flex", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}
+            >
+              <span>
+                Only short derived topic phrases leave the server — never PDF text, excerpts, or raw questions.
+              </span>
+              <span className="mono">{manualTopic.length}/{MAX_MANUAL_TOPIC_CHARS}</span>
             </div>
           </div>
 
-          <div style={{ display: "flex", gap: 16, alignItems: "center", flexWrap: "wrap" }}>
-            <div>
-              <label
-                htmlFor="rec-filter"
-                style={{ fontSize: 12, color: "var(--muted)", marginRight: 8 }}
-              >
-                Source filter
-              </label>
-              <select
-                id="rec-filter"
-                className="input"
-                style={{ width: "auto", padding: "8px 12px" }}
-                value={filter}
-                disabled={busy}
-                onChange={(e) => {
-                  setFilter(e.target.value);
-                  lastRequestKeyRef.current = "";
-                }}
-              >
-                <option value="all">YouTube & Web</option>
-                <option value="video">YouTube only</option>
-                <option value="web">Web only</option>
-              </select>
+          {evaluatedQuestions.length > 0 && (
+            <div className="rec-form-full rec-questions-box">
+              <div className="section-label">
+                Recent Session Questions (opt-in — generic instructions excluded automatically)
+              </div>
+              <ul className="rec-q-list">
+                {evaluatedQuestions.map((q) => (
+                  <li key={q.id} className="rec-q-item">
+                    <label
+                      className="rec-q-check"
+                      style={{ opacity: q.eligible ? 1 : 0.6, cursor: q.eligible ? "pointer" : "not-allowed" }}
+                    >
+                      <input
+                        type="checkbox"
+                        disabled={!q.eligible || busy}
+                        checked={q.eligible && Boolean(selectedQuestionIds[q.id])}
+                        onChange={() => toggleQuestion(q.id)}
+                      />
+                      <span style={{ minWidth: 0 }}>
+                        <span style={{ overflowWrap: "anywhere" }}>{q.text}</span>
+                        <span className="rec-q-subject">
+                          {!q.matchesDoc
+                            ? `From another document (${q.filename || "different PDF"}) — excluded`
+                            : !q.hasSubject
+                            ? "No standalone study subject detected (instruction-only) — excluded"
+                            : `Subject hints: ${q.subjectPreview}`}
+                        </span>
+                      </span>
+                    </label>
+                    {onRemoveRecentQuestion && (
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-icon btn-sm"
+                        aria-label={`Dismiss question: ${q.text}`}
+                        onClick={() => {
+                          onRemoveRecentQuestion(q);
+                          setSelectedQuestionIds((prev) => {
+                            const next = { ...prev };
+                            delete next[q.id];
+                            return next;
+                          });
+                          lastRequestKeyRef.current = "";
+                        }}
+                      >
+                        <Trash2 size={13} aria-hidden="true" />
+                      </button>
+                    )}
+                  </li>
+                ))}
+              </ul>
             </div>
+          )}
 
-            {recentQuestions.length > 0 && (
-              <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 13 }}>
-                <input
-                  type="checkbox"
-                  checked={includeRecent}
-                  disabled={busy}
-                  onChange={(e) => {
-                    setIncludeRecent(e.target.checked);
-                    lastRequestKeyRef.current = "";
-                  }}
-                />
-                Use {recentQuestions.length} recent session question(s) (keywords derived server-side)
-              </label>
-            )}
-          </div>
-
-          <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+          <div className="rec-form-full" style={{ display: "flex", alignItems: "center", gap: "var(--space-3)", flexWrap: "wrap" }}>
             <button type="submit" className="btn btn-primary" disabled={busy}>
-              {busy ? "Searching…" : "Get Recommendations"}
+              <Search size={14} aria-hidden="true" />
+              <span>{busy ? "Searching…" : "Find resources"}</span>
             </button>
           </div>
         </form>
 
-        {busy && (
-          <div role="status" aria-live="polite" style={{ marginTop: 12, fontSize: 13, color: "var(--muted)" }}>
-            Extracting safe topics and checking configured sources…
-          </div>
-        )}
-
         {error && (
           <div
             id="rec-error-msg"
+            className="banner banner-error"
             role="alert"
-            style={{
-              marginTop: 12,
-              padding: 12,
-              borderRadius: 10,
-              background: "rgba(255,80,80,0.12)",
-              border: "1px solid rgba(255,80,80,0.35)",
-              fontSize: 13,
-              color: "#ff9b9b",
-            }}
+            style={{ marginTop: "var(--space-4)" }}
           >
-            <div style={{ marginBottom: errorCode !== "INVALID_INPUT" ? 8 : 0 }}>{error}</div>
-            {errorCode !== "INVALID_INPUT" && !busy && (
-              <button type="button" className="btn" onClick={() => runSearch({ force: true })}>
-                Retry
-              </button>
-            )}
+            <AlertCircle className="banner-icon" size={16} aria-hidden="true" />
+            <div className="banner-body">
+              <div>{error}</div>
+              {errorCode !== "INVALID_INPUT" && !busy && (
+                <div className="banner-actions">
+                  <button type="button" className="btn btn-sm" onClick={() => runSearch({ force: true })}>
+                    Retry
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         )}
       </section>
 
-      {result && (
-        <div role="status" aria-live="polite" style={{ display: "grid", gap: 18, maxWidth: 820 }}>
+      {/* Loading State */}
+      {busy && (
+        <div className="rec-columns">
+          <SkeletonRecommendations count={3} />
+          <SkeletonRecommendations count={3} />
+        </div>
+      )}
+
+      {/* Initial Empty State */}
+      {!busy && !result && !error && (
+        <EmptyState
+          icon={Compass}
+          eyebrow="Ready to search"
+          title="Select a document or enter a topic"
+          description="When you choose an indexed PDF, the server extracts weighted title, heading, and concept phrases (including niche technical terms) and sends only concise topic queries to YouTube and Tavily."
+          actions={
+            docs.length === 0 ? (
+              <button type="button" className="btn" onClick={() => nav("/library")}>
+                <UploadCloud size={14} aria-hidden="true" />
+                <span>Upload a PDF</span>
+              </button>
+            ) : null
+          }
+        />
+      )}
+
+      {/* Results */}
+      {!busy && result && (
+        <div role="status" aria-live="polite">
           {ctx && (
-            <section className="glass" style={{ padding: 14, borderRadius: 12, fontSize: 13 }}>
-              <div style={{ fontWeight: 600, marginBottom: 4 }}>Context used</div>
-              <div style={{ color: "var(--muted)", lineHeight: 1.5 }}>
-                {ctx.document_filename && <div>Document: {ctx.document_filename}</div>}
-                {Array.isArray(ctx.document_topics) && ctx.document_topics.length > 0 && (
-                  <div>Document topics: {ctx.document_topics.join(", ")}</div>
-                )}
-                {Array.isArray(ctx.question_topics) && ctx.question_topics.length > 0 && (
-                  <div>Recent question topics: {ctx.question_topics.join(", ")}</div>
-                )}
-                {ctx.manual_topic && <div>Manual topic: {ctx.manual_topic}</div>}
-                {Array.isArray(ctx.query_terms) && ctx.query_terms.length > 0 && (
-                  <div>Search terms sent: {ctx.query_terms.join(", ")}</div>
-                )}
-              </div>
+            <section className="rec-context-strip" aria-label="Context used for recommendations">
+              {ctx.document_filename && (
+                <div className="rec-context-group">
+                  <span className="rec-context-label">Document</span>
+                  <span style={{ color: "var(--color-text-primary)" }}>{ctx.document_filename}</span>
+                </div>
+              )}
+              {Array.isArray(ctx.document_topics) && ctx.document_topics.length > 0 && (
+                <div className="rec-context-group">
+                  <span className="rec-context-label">Document Topics</span>
+                  <div className="rec-topic-chips">
+                    {ctx.document_topics.map((t) => (
+                      <StatusBadge key={t} tone="neutral" label={t} showIcon={false} />
+                    ))}
+                  </div>
+                </div>
+              )}
+              {Array.isArray(ctx.question_topics) && ctx.question_topics.length > 0 && (
+                <div className="rec-context-group">
+                  <span className="rec-context-label">Question Subjects</span>
+                  <div className="rec-topic-chips">
+                    {ctx.question_topics.map((t) => (
+                      <StatusBadge key={t} tone="accent" label={t} showIcon={false} />
+                    ))}
+                  </div>
+                </div>
+              )}
+              {ctx.manual_topic && (
+                <div className="rec-context-group">
+                  <span className="rec-context-label">Manual Override</span>
+                  <StatusBadge tone="accent" label={ctx.manual_topic} showIcon={false} />
+                </div>
+              )}
+              {Array.isArray(ctx.query_terms) && ctx.query_terms.length > 0 && (
+                <div className="rec-context-group">
+                  <span className="rec-context-label">Outbound Query Terms</span>
+                  <span className="mono" style={{ color: "var(--color-text-secondary)" }}>
+                    {ctx.query_terms.join(" · ")}
+                  </span>
+                </div>
+              )}
             </section>
           )}
 
           {result.overall_status === "not_configured" && (
-            <section className="glass" style={{ padding: 18, borderRadius: 12, fontSize: 14 }}>
-              <div style={{ fontWeight: 600, marginBottom: 6 }}>
-                External recommendation sources are not configured
-              </div>
-              <div style={{ color: "var(--muted)", lineHeight: 1.5 }}>
-                Neither YouTube nor Web Search is configured on the server yet. Ask the server
-                administrator to configure the backend environment variables and restart the backend.
-              </div>
-            </section>
+            <EmptyState
+              icon={AlertCircle}
+              eyebrow="Providers unavailable"
+              title="External recommendation sources are not configured"
+              description="Neither YouTube nor Web Search API keys are configured on the backend server yet. Set YOUTUBE_API_KEY and/or TAVILY_API_KEY in backend/.env and restart the backend."
+            />
           )}
 
           {result.overall_status === "partial" && (
             <div
-              style={{
-                padding: 12,
-                borderRadius: 10,
-                background: "rgba(251,191,36,0.10)",
-                border: "1px solid rgba(251,191,36,0.35)",
-                color: "#fbbf24",
-                fontSize: 13,
-              }}
+              className="banner banner-warning"
+              style={{ marginBottom: "var(--space-5)" }}
             >
-              Showing partial results — one source is unavailable or not configured.
+              <AlertCircle className="banner-icon" size={16} aria-hidden="true" />
+              <div className="banner-body">
+                Showing partial results — one external source is unavailable or not configured.
+              </div>
             </div>
           )}
 
           {result.overall_status !== "not_configured" && (
-            <>
+            <div
+              className="rec-columns"
+              style={filter !== "all" ? { gridTemplateColumns: "1fr" } : undefined}
+            >
               {(filter === "all" || filter === "video") && (
-                <section aria-labelledby="rec-yt-heading" style={{ display: "grid", gap: 10 }}>
-                  <h3 id="rec-yt-heading" style={{ margin: 0, fontSize: 16 }}>
-                    YouTube Videos ({ytItems.length})
-                    {ytProvider?.cached ? " · cached" : ""}
-                  </h3>
+                <section aria-labelledby="rec-yt-heading">
+                  <div className="rec-col-head">
+                    <h2 id="rec-yt-heading" className="rec-col-title">
+                      YouTube Lectures
+                    </h2>
+                    <span className="rec-col-meta">
+                      {ytItems.length} {ytItems.length === 1 ? "result" : "results"}
+                      {ytProvider?.cached ? " · cached" : ""}
+                    </span>
+                  </div>
                   {formatProviderNotice("YouTube", ytProvider) && (
-                    <div style={{ fontSize: 13, color: "var(--muted)" }}>
+                    <p className="field-hint" style={{ marginTop: "var(--space-3)" }}>
                       {formatProviderNotice("YouTube", ytProvider)}
-                    </div>
+                    </p>
                   )}
                   {ytItems.length > 0 && (
-                    <ul style={{ listStyle: "none", padding: 0, margin: 0, display: "grid", gap: 10 }}>
+                    <ul className="rec-list">
                       {ytItems.map((item) => (
-                        <ResourceCard key={item.url} item={item} />
+                        <ResourceItem key={item.url} item={item} />
                       ))}
                     </ul>
                   )}
@@ -468,26 +553,31 @@ export default function RecommendPage({ recentQuestions = [] }) {
               )}
 
               {(filter === "all" || filter === "web") && (
-                <section aria-labelledby="rec-web-heading" style={{ display: "grid", gap: 10 }}>
-                  <h3 id="rec-web-heading" style={{ margin: 0, fontSize: 16 }}>
-                    Web Resources ({webItems.length})
-                    {webProvider?.cached ? " · cached" : ""}
-                  </h3>
+                <section aria-labelledby="rec-web-heading">
+                  <div className="rec-col-head">
+                    <h2 id="rec-web-heading" className="rec-col-title">
+                      Web References
+                    </h2>
+                    <span className="rec-col-meta">
+                      {webItems.length} {webItems.length === 1 ? "result" : "results"}
+                      {webProvider?.cached ? " · cached" : ""}
+                    </span>
+                  </div>
                   {formatProviderNotice("Web Search", webProvider) && (
-                    <div style={{ fontSize: 13, color: "var(--muted)" }}>
+                    <p className="field-hint" style={{ marginTop: "var(--space-3)" }}>
                       {formatProviderNotice("Web Search", webProvider)}
-                    </div>
+                    </p>
                   )}
                   {webItems.length > 0 && (
-                    <ul style={{ listStyle: "none", padding: 0, margin: 0, display: "grid", gap: 10 }}>
+                    <ul className="rec-list">
                       {webItems.map((item) => (
-                        <ResourceCard key={item.url} item={item} />
+                        <ResourceItem key={item.url} item={item} />
                       ))}
                     </ul>
                   )}
                 </section>
               )}
-            </>
+            </div>
           )}
         </div>
       )}

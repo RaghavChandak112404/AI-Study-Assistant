@@ -294,3 +294,140 @@ def test_privacy_holds_for_both_initial_and_fallback_queries(app, client):
         assert len(q.split()) <= MAX_OUTBOUND_QUERY_TERMS
         for bad in ("SECRET_MARKER_XYZ123", "student552@example.edu", secret_sub, doc_id, tok):
             assert bad.lower() not in q.lower()
+
+
+# ---------- Design Phase B Regression: Recent-Question Contamination Fix ----------
+
+
+def test_question_topic_extraction_strips_instructions_keeps_subjects():
+    from recommend_service import extract_topics_from_questions
+
+    # Pure generic instructions & scope quantifiers produce ZERO topics.
+    noisy_only = [
+        "Can you summarise the whole document?",
+        "Please briefly explain everything in simple words",
+        "Give me the key takeaways and a quick recap",
+        "Walk me through the entire chapter",
+    ]
+    assert extract_topics_from_questions(noisy_only) == []
+
+    # Mixed instruction + real technical subject keeps the subject cleanly.
+    mixed = [
+        "Summarize how collaborative filtering works",
+        "Compare shilling attacks and filler items in detail",
+        "Explain FAISS indexing briefly",
+    ]
+    topics = [t.lower() for t in extract_topics_from_questions(mixed, max_topics=6)]
+    assert "collaborative filtering" in topics
+    assert "shilling attacks" in topics
+    assert "filler items" in topics
+    assert "faiss indexing" in topics
+    for bad in ("summarize", "summarise", "whole", "entire", "compare", "explain", "briefly", "detail"):
+        assert all(bad not in t.split() for t in topics)
+
+
+def test_document_topics_prioritized_above_question_topics_and_manual_overrides():
+    doc_topics = ["recommender systems", "attack-resistant recommender systems", "filler items"]
+    noisy_q = ["summarise", "whole", "takeaways"]
+
+    qinfo = build_provider_queries("", noisy_q, doc_topics)
+    assert "recommender systems" in qinfo["youtube_primary"].lower()
+    assert qinfo["web_primary"].lower().startswith("recommender systems")
+    for bad in ("summarise", "summarize", "whole", "takeaways"):
+        assert bad not in qinfo["youtube_primary"].lower()
+        assert bad not in qinfo["web_primary"].lower()
+        assert all(bad not in t.lower() for t in qinfo["query_terms"])
+
+    # Substantive question subject may supplement slot 2 without displacing document slot 1.
+    qinfo_sub = build_provider_queries("", ["gradient descent"], doc_topics)
+    assert qinfo_sub["broad_topic"].lower() == "recommender systems"
+    assert qinfo_sub["web_primary"].lower().startswith("recommender systems")
+
+    # Manual topic overrides both noisy questions and document topics.
+    qinfo_manual = build_provider_queries("reinforcement learning", ["summarise", "whole"], doc_topics)
+    assert qinfo_manual["broad_topic"] == "reinforcement learning"
+    assert "reinforcement learning" in qinfo_manual["youtube_primary"].lower()
+    assert qinfo_manual["web_primary"] == "reinforcement learning"
+
+
+def test_recommend_endpoint_prevents_instruction_contamination_in_outbound_queries(app, client):
+    _configure(app)
+    outbound_yt = []
+    outbound_web = []
+
+    def fake_get(url, params=None, timeout=None):
+        outbound_yt.append(params["q"])
+        return _FakeResp(
+            200,
+            {
+                "items": [
+                    _yt_item(
+                        "vid-rec-1",
+                        "Recommender Systems and Filler Items Tutorial",
+                        "Attack-resistant recommender systems explained clearly.",
+                        "Academic Lectures",
+                    )
+                ]
+            },
+        )
+
+    def fake_post(url, headers=None, json=None, timeout=None):
+        outbound_web.append(json["query"])
+        return _FakeResp(
+            200,
+            {
+                "results": [
+                    _tavily_item(
+                        "https://stackoverflow.com/questions/99999/whole-summarise-string",
+                        "How to summarise a whole string in Python?",
+                        "String slicing and generic summarization snippet.",
+                    ),
+                    _tavily_item(
+                        "https://arxiv.org/abs/2401.12345",
+                        "Attack-Resistant Recommender Systems Survey",
+                        "Analysis of shilling attacks and filler items in collaborative filtering.",
+                    ),
+                ]
+            },
+        )
+
+    app.config["RECOMMEND_HTTP_GET"] = fake_get
+    app.config["RECOMMEND_HTTP_POST"] = fake_post
+
+    tok = _create_user_and_token(app, "google-sub-b-contam", "student-b@example.test")
+    up = client.post(
+        "/documents",
+        data={"file": (io.BytesIO(_make_pdf_bytes(SYNTHETIC_PAGES[0]["extracted_text"])), "Attack_Resistant_Recommender_Systems.pdf")},
+        content_type="multipart/form-data",
+        headers={"Authorization": f"Bearer {tok}"},
+    )
+    doc_id = up.get_json()["data"]["document"]["id"]
+
+    res = client.post(
+        "/recommend",
+        json={
+            "document_id": doc_id,
+            "recent_questions": [
+                "summarise the whole document",
+                "please explain everything briefly",
+                "what are the key takeaways?",
+            ],
+        },
+        headers={"Authorization": f"Bearer {tok}"},
+    )
+    assert res.status_code == 200
+    data = res.get_json()["data"]
+
+    assert outbound_yt and outbound_web
+    for q in [*outbound_yt, *outbound_web]:
+        low = q.lower()
+        for bad in ("summarise", "summarize", "whole", "entire", "everything", "briefly", "takeaway"):
+            assert bad not in low
+    assert data["context_used"]["question_topics"] == []
+    assert "filler items" in [t.lower() for t in data["context_used"]["document_topics"]]
+
+    # Irrelevant StackOverflow result excluded; relevant paper kept.
+    web_titles = [w["title"] for w in data["web"]]
+    assert "How to summarise a whole string in Python?" not in web_titles
+    assert "Attack-Resistant Recommender Systems Survey" in web_titles
+    assert len(data["youtube"]) == 1

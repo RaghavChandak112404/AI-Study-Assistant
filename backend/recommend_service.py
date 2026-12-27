@@ -202,6 +202,86 @@ _WEAK_MODIFIERS = frozenset(
 )
 
 # Generic standalone heading labels that are structural rather than topical.
+# Conversational task verbs, scope quantifiers, and discourse words common in
+# user questions (e.g. "summarise the whole doc", "walk me through everything").
+# These describe the *task*, never the study subject, and must not become
+# standalone recommendation topics or contaminate outbound provider queries.
+_CONVERSATIONAL_INSTRUCTION_TERMS = frozenset(
+    {
+        "whole", "entire", "everything", "anything", "something", "nothing",
+        "everyone", "anyone", "every", "both", "neither", "either", "rest",
+        "summarise", "summarize", "summarising", "summarizing", "summarised",
+        "summarized", "summary", "summaries", "recap", "tldr", "gist",
+        "takeaway", "takeaways", "highlight", "highlights", "outline",
+        "paraphrase", "rewrite", "rephrase", "translate", "clarify",
+        "elaborate", "simplify", "condense", "shorten", "expand", "explain",
+        "explaining", "explained", "explanation", "describe", "describing",
+        "described", "description", "compare", "comparing", "contrast",
+        "contrasting", "difference", "differences", "similarity", "similarities",
+        "discuss", "discussing", "mention", "mentioned", "mentions", "cover",
+        "covers", "covered", "covering", "include", "includes", "included",
+        "meaning", "means", "mean", "define", "defined", "definition",
+        "understand", "understanding", "learn", "learning", "teach", "teaching",
+        "help", "helping", "walk", "break", "down", "through", "step", "steps",
+        "bullet", "bullets", "point", "points", "briefly", "simply", "clearly",
+        "concisely", "completely", "fully", "totally", "easily", "quickly",
+        "properly", "basically", "essentially", "specifically", "exactly",
+        "talk", "talking", "about", "regarding", "concerning", "relating",
+        "related", "give", "tell", "show", "find", "list", "read", "write",
+        "draft", "review", "check", "answer", "answers", "question", "questions",
+        "ask", "asked", "want", "need", "would", "could", "should", "might",
+        "please", "kindly", "thanks", "thank", "file", "files", "text", "texts",
+        "article", "articles", "report", "reports", "paper", "papers", "essay",
+        "deck", "paragraph", "paragraphs", "sentence", "sentences", "passage",
+        "passages", "word", "words", "thing", "things", "stuff", "idea", "ideas",
+        "concept", "concepts", "info", "information", "detail", "details",
+        "begin", "beginning", "start", "starting", "end", "ending", "above",
+        "below", "here", "there", "inside", "within", "across", "overall",
+        "general", "particular", "main", "major", "minor", "core", "key",
+        "important", "essential", "relevant", "useful", "worth", "focus",
+        "mentioned", "stated", "said", "written", "present", "available",
+        "contained", "found", "listed", "shown", "given", "okay", "sure",
+    }
+)
+
+# Prefixes for morphological families of conversational task verbs.
+_CONVERSATIONAL_VERB_PREFIXES = (
+    "summariz", "summaris", "paraphras", "elaborat", "simplif", "clarif",
+    "explai", "describ", "translat", "rewrit", "rephras", "outlin",
+    "condens", "compar", "contrast", "analyz", "analys", "understand",
+    "recap", "highligh", "takeaway",
+)
+
+
+def _is_conversational_task_token(tok: str) -> bool:
+    if tok in _CONVERSATIONAL_INSTRUCTION_TERMS:
+        return True
+    if "-" in tok:
+        return False
+    return len(tok) >= 5 and tok.startswith(_CONVERSATIONAL_VERB_PREFIXES)
+
+
+def _is_substantive_question_topic(topic: str) -> bool:
+    """Return True only when a derived question topic carries real subject matter."""
+    if not isinstance(topic, str) or not topic.strip():
+        return False
+    tokens = [t.strip(".-").lower() for t in topic.split() if t.strip(".-")]
+    if not tokens:
+        return False
+    meaningful = [
+        t for t in tokens
+        if t not in _STOPWORDS
+        and t not in _INSTRUCTIONAL_TERMS
+        and t not in _WEAK_MODIFIERS
+        and not _is_conversational_task_token(t)
+    ]
+    if not meaningful:
+        return False
+    if len(meaningful) == 1 and meaningful[0] in _GENERIC_STANDALONE_TERMS:
+        return False
+    return _phrase_has_distinctive_term(meaningful)
+
+
 _GENERIC_HEADINGS = frozenset(
     {
         "overview", "introduction", "abstract", "conclusion", "conclusions",
@@ -756,8 +836,39 @@ def extract_topics_from_pages(
     )["selected"]
 
 
+def _extract_question_runs(text: str) -> list[list[str]]:
+    """Split a user question into contiguous subject token runs, stripping task/instruction words."""
+    scrubbed = _scrub_pii_and_noise(text)
+    runs: list[list[str]] = []
+    for segment in _SENTENCE_SPLIT_RE.split(scrubbed):
+        cur: list[str] = []
+        for raw in _TOKEN_RE.findall(segment):
+            tok = raw.strip(".-").lower()
+            if (
+                len(tok) < 2
+                or tok.isdigit()
+                or tok in _STOPWORDS
+                or tok in _INSTRUCTIONAL_TERMS
+                or tok in _WEAK_MODIFIERS
+                or _is_conversational_task_token(tok)
+            ):
+                if cur:
+                    runs.append(cur)
+                    cur = []
+            else:
+                cur.append(tok)
+        if cur:
+            runs.append(cur)
+    return runs
+
+
 def extract_topics_from_questions(questions: Sequence[str], max_topics: int = 4) -> list[str]:
-    """Extract short conceptual phrases (and distinctive single terms) from recent questions."""
+    """Extract short conceptual phrases (and distinctive single terms) from recent questions.
+
+    Conversational instructions and scope qualifiers (e.g. "summarise", "whole",
+    "explain briefly", "entire chapter") are stripped so only genuine subject
+    matter survives.
+    """
     phrase_counts: Counter[str] = Counter()
     phrase_display: dict[str, str] = {}
     single_counts: Counter[str] = Counter()
@@ -765,7 +876,7 @@ def extract_topics_from_questions(questions: Sequence[str], max_topics: int = 4)
     pos = 0
 
     for q in questions:
-        for run in _extract_runs(q):
+        for run in _extract_question_runs(q):
             for n in (2, 3):
                 if len(run) < n:
                     continue
@@ -784,6 +895,7 @@ def extract_topics_from_questions(questions: Sequence[str], max_topics: int = 4)
                     tok in _GENERIC_STANDALONE_TERMS
                     or tok in _WEAK_MODIFIERS
                     or tok in _INSTRUCTIONAL_TERMS
+                    or _is_conversational_task_token(tok)
                     or len(tok) < 3
                 ):
                     continue
@@ -795,13 +907,16 @@ def extract_topics_from_questions(questions: Sequence[str], max_topics: int = 4)
     results: list[str] = []
     covered: set[str] = set()
     for ckey, _ in sorted(phrase_counts.items(), key=lambda p: (-p[1], first_seen.get(p[0], 0), p[0])):
-        results.append(phrase_display[ckey])
+        candidate = phrase_display[ckey]
+        if not _is_substantive_question_topic(candidate):
+            continue
+        results.append(candidate)
         covered.update(ckey.split())
         if len(results) >= max_topics:
             return results
 
     for tok, _ in sorted(single_counts.items(), key=lambda p: (-p[1], first_seen.get(p[0], 0), p[0])):
-        if tok in covered:
+        if tok in covered or not _is_substantive_question_topic(tok):
             continue
         results.append(tok)
         if len(results) >= max_topics:
@@ -868,7 +983,15 @@ def build_provider_queries(
       broad parent topic if zero usable results return.
     """
     manual_clean = " ".join(_tokenize_concept_terms(manual_topic)) if manual_topic else ""
-    all_context_topics = list(dict.fromkeys([*question_topics, *document_topics]))
+    clean_q_topics = [t for t in question_topics if _is_substantive_question_topic(t)]
+    # Document title/headings/concepts always take priority over recent questions
+    # when a document is selected; substantive question subjects may only supplement
+    # a secondary slot without displacing the document's primary subject.
+    all_context_topics = (
+        list(dict.fromkeys([*document_topics, *clean_q_topics]))
+        if document_topics
+        else list(dict.fromkeys(clean_q_topics))
+    )
 
     if manual_clean:
         yt_primary = _with_edu_suffix(manual_clean, "tutorial")

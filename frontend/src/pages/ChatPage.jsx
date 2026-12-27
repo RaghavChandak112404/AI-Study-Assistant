@@ -1,50 +1,67 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
+import {
+  AlertCircle,
+  ArrowUp,
+  BookMarked,
+  FileText,
+  FolderOpen,
+  PanelLeft,
+  PanelRight,
+  RefreshCw,
+  UploadCloud,
+  X,
+} from "lucide-react";
 import api, {
   CHAT_MAX_QUESTION_CHARS,
   describeDocumentReadiness,
   extractApiError,
 } from "../api";
+import { normalizeCitations } from "../utils/citations";
+import MarkdownAnswer from "../components/MarkdownAnswer.jsx";
+import StatusBadge from "../components/StatusBadge.jsx";
+import EmptyState from "../components/EmptyState.jsx";
+import { SkeletonAnswer, SkeletonDocumentRows } from "../components/Skeleton.jsx";
 
-function normalizeCitations(raw) {
-  if (!Array.isArray(raw)) return [];
-  return raw
-    .filter(
-      (c) =>
-        c &&
-        typeof c === "object" &&
-        typeof c.citation_id === "string" &&
-        c.citation_id.trim() !== "" &&
-        typeof c.filename === "string" &&
-        c.filename.trim() !== "" &&
-        typeof c.page_number === "number" &&
-        Number.isInteger(c.page_number) &&
-        c.page_number >= 1
-    )
-    .map((c) => ({
-      citation_id: c.citation_id,
-      filename: c.filename,
-      page_number: c.page_number,
-      excerpt: typeof c.excerpt === "string" ? c.excerpt : "",
-    }));
-}
+const SUGGESTED_QUESTIONS = [
+  "What are the main topics covered in this document?",
+  "Summarize the key findings with citations.",
+  "List the important terms or concepts defined here.",
+];
+
+const EXCERPT_CLAMP_THRESHOLD = 220;
 
 export default function ChatPage({ onQuestionAsked }) {
   const nav = useNavigate();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const requestedDocId = searchParams.get("doc") || "";
+
   const mountedRef = useRef(true);
+  const streamEndRef = useRef(null);
+  const sourceRefs = useRef({});
+  const railTriggerRef = useRef(null);
+  const sourcesTriggerRef = useRef(null);
 
   const [allDocs, setAllDocs] = useState([]);
   const [loadingDocs, setLoadingDocs] = useState(true);
   const [docsError, setDocsError] = useState("");
   const [selectedDocId, setSelectedDocId] = useState("");
 
+  // In-session conversation turns for the active document (not persisted server-side).
+  const [turns, setTurns] = useState([]);
   const [question, setQuestion] = useState("");
-  const [lastAsked, setLastAsked] = useState("");
   const [busy, setBusy] = useState(false);
-  const [chatError, setChatError] = useState("");
-  const [result, setResult] = useState(null);
+
+  // Citation & source panel state
+  const [activeTurnId, setActiveTurnId] = useState(null);
+  const [activeCitationId, setActiveCitationId] = useState(null);
+  const [expandedExcerpts, setExpandedExcerpts] = useState({});
+
+  // Desktop collapse + Mobile/tablet slide-over drawers
+  const [railCollapsed, setRailCollapsed] = useState(false);
+  const [sourcesCollapsed, setSourcesCollapsed] = useState(false);
+  const [railSheetOpen, setRailSheetOpen] = useState(false);
+  const [sourcesSheetOpen, setSourcesSheetOpen] = useState(false);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -53,30 +70,46 @@ export default function ChatPage({ onQuestionAsked }) {
     };
   }, []);
 
-  const loadDocuments = useCallback(
-    async (preferredId = "") => {
-      setLoadingDocs(true);
-      setDocsError("");
-      try {
-        const { data } = await api.get("/documents");
-        if (!mountedRef.current) return;
-        const docs = Array.isArray(data?.data?.documents) ? data.data.documents : [];
-        const ready = docs.filter((d) => describeDocumentReadiness(d).readyForChat);
-        setAllDocs(docs);
-        setSelectedDocId((prev) => {
-          if (preferredId && ready.some((d) => d.id === preferredId)) return preferredId;
-          if (prev && ready.some((d) => d.id === prev)) return prev;
-          return ready[0]?.id || "";
-        });
-      } catch (err) {
-        if (!mountedRef.current) return;
-        setDocsError(extractApiError(err, "Unable to load your documents."));
-      } finally {
-        if (mountedRef.current) setLoadingDocs(false);
+  // Close mobile sheets on Escape and restore focus
+  useEffect(() => {
+    if (!railSheetOpen && !sourcesSheetOpen) return;
+    const onKey = (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        if (sourcesSheetOpen) {
+          setSourcesSheetOpen(false);
+          sourcesTriggerRef.current?.focus();
+        } else if (railSheetOpen) {
+          setRailSheetOpen(false);
+          railTriggerRef.current?.focus();
+        }
       }
-    },
-    []
-  );
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [railSheetOpen, sourcesSheetOpen]);
+
+  const loadDocuments = useCallback(async (preferredId = "") => {
+    setLoadingDocs(true);
+    setDocsError("");
+    try {
+      const { data } = await api.get("/documents");
+      if (!mountedRef.current) return;
+      const docs = Array.isArray(data?.data?.documents) ? data.data.documents : [];
+      const ready = docs.filter((d) => describeDocumentReadiness(d).readyForChat);
+      setAllDocs(docs);
+      setSelectedDocId((prev) => {
+        if (preferredId && ready.some((d) => d.id === preferredId)) return preferredId;
+        if (prev && ready.some((d) => d.id === prev)) return prev;
+        return ready[0]?.id || "";
+      });
+    } catch (err) {
+      if (!mountedRef.current) return;
+      setDocsError(extractApiError(err, "Unable to load your documents."));
+    } finally {
+      if (mountedRef.current) setLoadingDocs(false);
+    }
+  }, []);
 
   useEffect(() => {
     loadDocuments(requestedDocId);
@@ -86,27 +119,72 @@ export default function ChatPage({ onQuestionAsked }) {
   const unavailableDocs = allDocs.filter((d) => !describeDocumentReadiness(d).readyForChat);
   const selectedDoc = readyDocs.find((d) => d.id === selectedDocId) || null;
 
+  const selectDocument = (docId) => {
+    if (docId === selectedDocId) {
+      setRailSheetOpen(false);
+      return;
+    }
+    setSelectedDocId(docId);
+    setTurns([]);
+    setActiveTurnId(null);
+    setActiveCitationId(null);
+    setRailSheetOpen(false);
+    setSearchParams({ doc: docId }, { replace: true });
+  };
+
+  const activeTurn =
+    turns.find((t) => t.id === activeTurnId) ||
+    [...turns].reverse().find((t) => t.citations?.length > 0) ||
+    null;
+  const activeSources = activeTurn?.citations || [];
+  const hasAnswers = turns.length > 0;
+
+  const handleSelectCitation = useCallback(
+    (turnId, citationId) => {
+      const normalizedId = String(citationId || "").toUpperCase();
+      setActiveTurnId(turnId);
+      setActiveCitationId(normalizedId);
+      setSourcesCollapsed(false);
+      if (window.innerWidth <= 980) {
+        setSourcesSheetOpen(true);
+      }
+      window.requestAnimationFrame(() => {
+        const key = `${turnId}:${normalizedId}`;
+        const el = sourceRefs.current[key];
+        if (el && typeof el.scrollIntoView === "function") {
+          el.scrollIntoView({ behavior: "smooth", block: "nearest" });
+          if (typeof el.focus === "function") el.focus({ preventScroll: true });
+        }
+      });
+    },
+    []
+  );
+
   const submitQuestion = async (rawText) => {
     const trimmed = String(rawText ?? question).trim();
-    if (!selectedDocId || !selectedDoc) {
-      setChatError("Please select an indexed, chat-ready document first.");
-      return;
-    }
-    if (!trimmed) {
-      setChatError("Please enter a question.");
-      return;
-    }
-    if (trimmed.length > CHAT_MAX_QUESTION_CHARS) {
-      setChatError(`Question must not exceed ${CHAT_MAX_QUESTION_CHARS} characters.`);
-      return;
-    }
+    if (!selectedDocId || !selectedDoc) return;
+    if (!trimmed) return;
+    if (trimmed.length > CHAT_MAX_QUESTION_CHARS) return;
     if (busy) return;
 
+    const turnId = `turn-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     setBusy(true);
-    setChatError("");
-    setResult(null);
-    setLastAsked(trimmed);
-    if (onQuestionAsked) onQuestionAsked(trimmed);
+    setQuestion("");
+
+    // Append pending turn immediately for responsive feedback
+    setTurns((prev) => [
+      ...prev,
+      { id: turnId, question: trimmed, status: "loading", citations: [] },
+    ]);
+
+    if (onQuestionAsked) {
+      onQuestionAsked(trimmed, { id: selectedDoc.id, filename: selectedDoc.filename });
+    }
+
+    window.requestAnimationFrame(() => {
+      streamEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+    });
+
     try {
       const { data } = await api.post(`/documents/${selectedDocId}/chat`, {
         question: trimmed,
@@ -114,27 +192,54 @@ export default function ChatPage({ onQuestionAsked }) {
       if (!mountedRef.current) return;
       const payload = data?.data || null;
       if (!payload || typeof payload.answer !== "string") {
-        setChatError("Received an unexpected response from the server. Please try again.");
+        setTurns((prev) =>
+          prev.map((t) =>
+            t.id === turnId
+              ? {
+                  ...t,
+                  status: "error",
+                  error: "Received an unexpected response from the server. Please try again.",
+                }
+              : t
+          )
+        );
         return;
       }
+
       const citations = normalizeCitations(payload.citations);
-      // Preserve abstention safety: never present an answer as grounded without valid citations.
-      const isAbstained = Boolean(payload.abstained) || (!payload.grounded && citations.length === 0) || citations.length === 0;
-      setResult({
-        answer: isAbstained && !payload.abstained
-          ? "I could not find sufficient information to answer that question in this document."
-          : payload.answer,
-        abstained: isAbstained,
-        grounded: !isAbstained && Boolean(payload.grounded),
+      // Enforce abstention honesty: never show an answer as grounded without valid citations.
+      const isAbstained =
+        Boolean(payload.abstained) ||
+        (!payload.grounded && citations.length === 0) ||
+        citations.length === 0;
+
+      const updatedTurn = {
+        id: turnId,
+        question: trimmed,
+        status: isAbstained ? "abstained" : "grounded",
+        answer:
+          isAbstained && !payload.abstained
+            ? "I could not find sufficient information to answer that question in this document."
+            : payload.answer,
         citations: isAbstained ? [] : citations,
-      });
+      };
+
+      setTurns((prev) => prev.map((t) => (t.id === turnId ? updatedTurn : t)));
+      if (!isAbstained && citations.length > 0) {
+        setActiveTurnId(turnId);
+        setActiveCitationId(citations[0].citation_id.toUpperCase());
+      }
     } catch (err) {
       if (!mountedRef.current) return;
       const status = err.response?.status;
       const code = err.response?.data?.error?.code;
-      setChatError(extractApiError(err, "Unable to answer right now. Please try again."));
+      const msg = extractApiError(err, "Unable to answer right now. Please try again.");
+      setTurns((prev) =>
+        prev.map((t) =>
+          t.id === turnId ? { ...t, status: "error", error: msg } : t
+        )
+      );
       if (status === 404 || code === "INDEX_UNAVAILABLE") {
-        // Selected document was deleted or became unindexed; reconcile document list.
         await loadDocuments("");
       }
     } finally {
@@ -142,9 +247,9 @@ export default function ChatPage({ onQuestionAsked }) {
     }
   };
 
-  const handleAsk = async (e) => {
+  const handleSubmit = (e) => {
     e.preventDefault();
-    await submitQuestion(question);
+    submitQuestion(question);
   };
 
   const handleKeyDown = (e) => {
@@ -154,273 +259,484 @@ export default function ChatPage({ onQuestionAsked }) {
     }
   };
 
-  return (
-    <div>
-      <div
-        style={{
-          display: "flex",
-          justifyContent: "space-between",
-          alignItems: "center",
-          gap: 12,
-          flexWrap: "wrap",
-          marginBottom: 14,
-        }}
-      >
-        <h2 style={{ margin: 0 }}>Ask AI</h2>
-        <button type="button" className="btn" onClick={() => loadDocuments(selectedDocId)} disabled={loadingDocs}>
-          {loadingDocs ? "Refreshing…" : "Refresh Documents"}
-        </button>
+  // Loading / Error / Empty states before workspace mounts
+  if (loadingDocs) {
+    return (
+      <div style={{ padding: "var(--space-8)", maxWidth: 820, margin: "0 auto", width: "100%" }}>
+        <SkeletonDocumentRows count={3} />
       </div>
+    );
+  }
 
-      <section className="glass" style={{ padding: 20, borderRadius: 14, maxWidth: 800 }}>
-        {loadingDocs ? (
-          <div role="status" style={{ color: "var(--muted)", fontSize: 14 }}>
-            Loading your documents…
-          </div>
-        ) : docsError ? (
-          <div role="alert" style={{ fontSize: 14 }}>
-            <div style={{ color: "#ff9b9b", marginBottom: 10 }}>{docsError}</div>
-            <button type="button" className="btn" onClick={() => loadDocuments(requestedDocId)}>
+  if (docsError) {
+    return (
+      <div style={{ padding: "var(--space-8)", maxWidth: 680, margin: "0 auto", width: "100%" }}>
+        <EmptyState
+          tone="error"
+          icon={AlertCircle}
+          eyebrow="Load error"
+          title="Could not open the AI Workspace"
+          description={docsError}
+          actions={
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => loadDocuments(requestedDocId)}
+            >
               Retry
             </button>
-          </div>
-        ) : allDocs.length === 0 ? (
-          <div>
-            <div style={{ fontWeight: 600, marginBottom: 6 }}>No documents uploaded yet</div>
-            <div style={{ color: "var(--muted)", fontSize: 14, marginBottom: 12 }}>
-              Upload a PDF with selectable text in My Library first to ask grounded questions.
-            </div>
+          }
+        />
+      </div>
+    );
+  }
+
+  if (allDocs.length === 0) {
+    return (
+      <div style={{ padding: "var(--space-8)", maxWidth: 680, margin: "0 auto", width: "100%" }}>
+        <EmptyState
+          icon={UploadCloud}
+          eyebrow="AI Workspace"
+          title="Upload a document to start reading"
+          description="The AI Workspace answers strictly from your indexed PDFs with inline citations and source excerpts. Add a PDF in your Library first."
+          actions={
             <button type="button" className="btn btn-primary" onClick={() => nav("/library")}>
-              Go to My Library
+              <UploadCloud size={15} aria-hidden="true" />
+              <span>Go to Library</span>
             </button>
-          </div>
-        ) : readyDocs.length === 0 ? (
-          <div>
-            <div style={{ fontWeight: 600, marginBottom: 6 }}>
-              No indexed documents available for chat
-            </div>
-            <div style={{ color: "var(--muted)", fontSize: 14, marginBottom: 12 }}>
-              Your uploaded documents are not ready for search yet. Check their status in My Library.
-            </div>
-            <ul style={{ margin: "0 0 12px 18px", padding: 0, fontSize: 13, color: "#fbbf24" }}>
-              {unavailableDocs.map((d) => {
-                const info = describeDocumentReadiness(d);
-                return (
-                  <li key={d.id}>
-                    {d.filename} — {info.statusLabel} / Index: {info.indexLabel} ({info.reason})
-                  </li>
-                );
-              })}
-            </ul>
+          }
+        />
+      </div>
+    );
+  }
+
+  if (readyDocs.length === 0) {
+    return (
+      <div style={{ padding: "var(--space-8)", maxWidth: 720, margin: "0 auto", width: "100%" }}>
+        <EmptyState
+          icon={FolderOpen}
+          eyebrow="Not ready yet"
+          title="No indexed documents available"
+          description="Your uploaded PDFs are not indexed for retrieval yet. Inspect their status in Library before opening them here."
+          actions={
             <button type="button" className="btn btn-primary" onClick={() => nav("/library")}>
-              Open My Library
+              Open Library
             </button>
-          </div>
-        ) : (
-          <>
-            <div style={{ marginBottom: 14 }}>
-              <label
-                htmlFor="chat-doc-select"
-                style={{ display: "block", fontSize: 12, color: "var(--muted)", marginBottom: 6 }}
+          }
+        />
+        <ul className="library-list" style={{ marginTop: "var(--space-6)" }}>
+          {unavailableDocs.map((d) => {
+            const info = describeDocumentReadiness(d);
+            return (
+              <li key={d.id} className="library-row">
+                <div className="library-row-main">
+                  <span className="library-row-filename">{d.filename}</span>
+                  <div className="library-row-note">{info.reason}</div>
+                </div>
+                <StatusBadge tone="warning" label={`${info.statusLabel} / ${info.indexLabel}`} />
+              </li>
+            );
+          })}
+        </ul>
+      </div>
+    );
+  }
+
+  const shellClass = [
+    "workspace-shell",
+    railCollapsed ? "rail-collapsed" : "",
+    !hasAnswers || sourcesCollapsed ? "sources-collapsed" : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+
+  return (
+    <div className={shellClass}>
+      {/* Mobile Drawer Backdrop */}
+      <div
+        className={`ws-sheet-backdrop ${railSheetOpen || sourcesSheetOpen ? "open" : ""}`}
+        aria-hidden="true"
+        onClick={() => {
+          setRailSheetOpen(false);
+          setSourcesSheetOpen(false);
+        }}
+      />
+
+      {/* Pane 1 — Document Rail */}
+      <aside
+        className={`ws-rail ${railSheetOpen ? "sheet-open" : ""}`}
+        aria-label="Document context rail"
+      >
+        <div className="ws-pane-head">
+          <h2 className="ws-pane-title">Documents</h2>
+          <button
+            type="button"
+            className="btn btn-ghost btn-icon btn-sm"
+            aria-label="Close document rail"
+            onClick={() => {
+              setRailSheetOpen(false);
+              setRailCollapsed(true);
+            }}
+          >
+            <X size={14} aria-hidden="true" />
+          </button>
+        </div>
+
+        <div className="ws-rail-list" role="listbox" aria-label="Select active document">
+          {readyDocs.map((d) => {
+            const active = d.id === selectedDocId;
+            return (
+              <button
+                key={d.id}
+                type="button"
+                role="option"
+                aria-selected={active}
+                className={`ws-doc-btn ${active ? "active" : ""}`}
+                title={d.filename}
+                onClick={() => selectDocument(d.id)}
               >
-                Document (single-document grounded chat)
-              </label>
-              <select
-                id="chat-doc-select"
-                className="input"
-                value={selectedDocId}
-                disabled={busy}
-                onChange={(e) => {
-                  setSelectedDocId(e.target.value);
-                  setResult(null);
-                  setLastAsked("");
-                  setChatError("");
+                <span className="ws-doc-name">{d.filename}</span>
+                <span className="ws-doc-meta">
+                  {d.page_count} {d.page_count === 1 ? "p." : "pp."}
+                  {d.chunk_count > 0 ? ` · ${d.chunk_count} chunks` : ""}
+                </span>
+              </button>
+            );
+          })}
+
+          {unavailableDocs.map((d) => {
+            const info = describeDocumentReadiness(d);
+            return (
+              <button
+                key={d.id}
+                type="button"
+                disabled
+                className="ws-doc-btn"
+                title={`${d.filename} — ${info.reason}`}
+              >
+                <span className="ws-doc-name">{d.filename}</span>
+                <span className="ws-doc-meta">Unavailable · {info.indexLabel}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="ws-rail-footer">
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            style={{ width: "100%", justifyContent: "flex-start" }}
+            onClick={() => nav("/library")}
+          >
+            <FolderOpen size={14} aria-hidden="true" />
+            <span>Manage in Library</span>
+          </button>
+        </div>
+      </aside>
+
+      {/* Pane 2 — Answer & Conversation Stream */}
+      <section className="ws-center" aria-label="Grounded conversation">
+        <div className="ws-toolbar">
+          <div className="ws-toolbar-left">
+            <button
+              ref={railTriggerRef}
+              type="button"
+              className="btn btn-ghost btn-icon btn-sm"
+              aria-label={railCollapsed ? "Show documents rail" : "Toggle documents rail"}
+              onClick={() => {
+                if (window.innerWidth <= 980) {
+                  setRailSheetOpen((v) => !v);
+                } else {
+                  setRailCollapsed((v) => !v);
+                }
+              }}
+            >
+              <PanelLeft size={15} aria-hidden="true" />
+            </button>
+            <h1 className="ws-active-doc-heading" title={selectedDoc?.filename}>
+              {selectedDoc?.filename || "AI Workspace"}
+            </h1>
+          </div>
+
+          <div className="ws-toolbar-right">
+            <button
+              type="button"
+              className="btn btn-ghost btn-icon btn-sm"
+              aria-label="Refresh document list"
+              onClick={() => loadDocuments(selectedDocId)}
+            >
+              <RefreshCw size={14} aria-hidden="true" />
+            </button>
+            {hasAnswers && (
+              <button
+                ref={sourcesTriggerRef}
+                type="button"
+                className="btn btn-sm"
+                aria-label="Toggle source evidence panel"
+                aria-pressed={!sourcesCollapsed || sourcesSheetOpen}
+                onClick={() => {
+                  if (window.innerWidth <= 980) {
+                    setSourcesSheetOpen((v) => !v);
+                  } else {
+                    setSourcesCollapsed((v) => !v);
+                  }
                 }}
               >
-                {readyDocs.map((d) => (
-                  <option key={d.id} value={d.id}>
-                    {d.filename} ({d.page_count} page{d.page_count === 1 ? "" : "s"}) — Ready
-                  </option>
-                ))}
-                {unavailableDocs.map((d) => {
-                  const info = describeDocumentReadiness(d);
-                  return (
-                    <option key={d.id} value={d.id} disabled>
-                      {d.filename} — Unavailable ({info.statusLabel} / Index: {info.indexLabel})
-                    </option>
-                  );
-                })}
-              </select>
-              {unavailableDocs.length > 0 && (
-                <div style={{ fontSize: 12, color: "#fbbf24", marginTop: 6 }}>
-                  {unavailableDocs.length} document(s) are disabled because they are not fully indexed yet.
-                </div>
-              )}
-            </div>
+                <PanelRight size={14} aria-hidden="true" />
+                <span>Sources{activeSources.length > 0 ? ` (${activeSources.length})` : ""}</span>
+              </button>
+            )}
+          </div>
+        </div>
 
-            <form onSubmit={handleAsk} style={{ display: "grid", gap: 10 }}>
-              <label
-                htmlFor="chat-question-input"
-                style={{ fontSize: 12, color: "var(--muted)" }}
-              >
-                Your question (max {CHAT_MAX_QUESTION_CHARS} characters · Ctrl+Enter to submit)
+        <div className={`ws-stream ${turns.length === 0 ? "ws-stream-empty" : ""}`}>
+          <div className="ws-stream-inner">
+            {turns.length === 0 ? (
+              <div className="ws-empty-compact">
+                <div className="ws-empty-icon" aria-hidden="true">
+                  <FileText size={20} strokeWidth={1.65} />
+                </div>
+                <div className="empty-state-eyebrow">
+                  {selectedDoc
+                    ? `${selectedDoc.page_count} ${selectedDoc.page_count === 1 ? "page" : "pages"} indexed`
+                    : "Single-document mode"}
+                </div>
+                <h2 className="ws-empty-title" title={selectedDoc?.filename}>
+                  Ask about {selectedDoc?.filename || "this document"}
+                </h2>
+                <p className="ws-empty-desc">
+                  Answers use exact passages from this PDF with clickable inline citations.
+                </p>
+                <div className="ws-suggested-list" role="group" aria-label="Suggested questions">
+                  {SUGGESTED_QUESTIONS.map((q) => (
+                    <button
+                      key={q}
+                      type="button"
+                      className="ws-suggested-btn"
+                      disabled={busy}
+                      onClick={() => submitQuestion(q)}
+                    >
+                      {q}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              turns.map((turn) => (
+                <article key={turn.id} className="ws-turn">
+                  <div className="ws-turn-question">
+                    <span className="ws-turn-label">Question</span>
+                    <h2 className="ws-turn-question-text">{turn.question}</h2>
+                  </div>
+
+                  {turn.status === "loading" && <SkeletonAnswer />}
+
+                  {turn.status === "error" && (
+                    <div className="banner banner-error" role="alert">
+                      <AlertCircle className="banner-icon" size={16} aria-hidden="true" />
+                      <div className="banner-body">
+                        <div className="banner-title">Request failed</div>
+                        <div className="banner-text">{turn.error}</div>
+                        <div className="banner-actions">
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            disabled={busy}
+                            onClick={() => submitQuestion(turn.question)}
+                          >
+                            Retry question
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {turn.status === "abstained" && (
+                    <div className="banner banner-warning" role="status" aria-live="polite">
+                      <AlertCircle className="banner-icon" size={16} aria-hidden="true" />
+                      <div className="banner-body">
+                        <div className="banner-title">
+                          Insufficient evidence in this document
+                        </div>
+                        <div className="banner-text">{turn.answer}</div>
+                      </div>
+                    </div>
+                  )}
+
+                  {turn.status === "grounded" && (
+                    <>
+                      <div className="ws-answer-status">
+                        <StatusBadge tone="success" label="Grounded answer" />
+                        <button
+                          type="button"
+                          className="ws-source-count-btn"
+                          onClick={() =>
+                            handleSelectCitation(turn.id, turn.citations[0]?.citation_id)
+                          }
+                        >
+                          <BookMarked size={12} aria-hidden="true" />
+                          <span>
+                            {turn.citations.length}{" "}
+                            {turn.citations.length === 1 ? "source" : "sources"}
+                          </span>
+                        </button>
+                      </div>
+
+                      <MarkdownAnswer
+                        content={turn.answer}
+                        citations={turn.citations}
+                        activeCitationId={activeTurnId === turn.id ? activeCitationId : null}
+                        onSelectCitation={(cid) => handleSelectCitation(turn.id, cid)}
+                      />
+                    </>
+                  )}
+                </article>
+              ))
+            )}
+            <div ref={streamEndRef} />
+          </div>
+        </div>
+
+        {/* Question Composer */}
+        <div className="ws-composer-wrap">
+          <form className="ws-composer-inner" onSubmit={handleSubmit}>
+            <div className="ws-composer-box">
+              <label htmlFor="chat-question-input" className="sr-only">
+                Ask a question about {selectedDoc?.filename}
               </label>
               <textarea
                 id="chat-question-input"
-                className="input"
-                rows={3}
+                className="ws-composer-textarea"
+                rows={2}
                 maxLength={CHAT_MAX_QUESTION_CHARS}
-                style={{ resize: "vertical" }}
-                placeholder="Ask a question about the selected document…"
-                aria-describedby={chatError ? "chat-error-msg" : "chat-char-count"}
+                placeholder={`Ask a question grounded in ${selectedDoc?.filename || "this document"}…`}
                 value={question}
-                onChange={(e) => {
-                  setQuestion(e.target.value);
-                  if (chatError) setChatError("");
-                }}
+                onChange={(e) => setQuestion(e.target.value)}
                 onKeyDown={handleKeyDown}
                 disabled={busy}
               />
-              <div
-                style={{
-                  display: "flex",
-                  justifyContent: "space-between",
-                  alignItems: "center",
-                  gap: 10,
-                  flexWrap: "wrap",
-                }}
-              >
-                <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
-                  <button type="submit" className="btn btn-primary" disabled={busy}>
-                    {busy ? "Searching & Answering…" : "Ask Question"}
-                  </button>
-                  {selectedDoc && (
-                    <span style={{ fontSize: 12, color: "var(--muted)" }}>
-                      Grounded in: {selectedDoc.filename}
-                    </span>
-                  )}
-                </div>
-                <span id="chat-char-count" style={{ fontSize: 12, color: "var(--muted)" }}>
-                  {question.length}/{CHAT_MAX_QUESTION_CHARS}
+              <div className="ws-composer-bar">
+                <span className="ws-composer-hint">
+                  Ctrl+Enter to ask · {question.length}/{CHAT_MAX_QUESTION_CHARS} · Session-only view
                 </span>
-              </div>
-              <div style={{ fontSize: 12, color: "var(--muted)" }}>
-                Note: Single-turn answers only — chat history is not saved across refreshes.
-              </div>
-            </form>
-
-            {busy && (
-              <div role="status" aria-live="polite" style={{ marginTop: 14, fontSize: 13, color: "var(--muted)" }}>
-                Searching relevant passages and verifying citations…
-              </div>
-            )}
-
-            {chatError && (
-              <div
-                id="chat-error-msg"
-                role="alert"
-                style={{
-                  marginTop: 14,
-                  padding: 12,
-                  borderRadius: 10,
-                  background: "rgba(255,80,80,0.12)",
-                  border: "1px solid rgba(255,80,80,0.35)",
-                  fontSize: 13,
-                  color: "#ff9b9b",
-                }}
-              >
-                <div style={{ fontWeight: 600, marginBottom: 4 }}>Request failed (technical error)</div>
-                <div style={{ marginBottom: 8 }}>{chatError}</div>
-                {question.trim() && !busy && (
-                  <button type="button" className="btn" onClick={() => submitQuestion(question)}>
-                    Retry Question
-                  </button>
-                )}
-              </div>
-            )}
-
-            {result && (
-              <div
-                role="status"
-                aria-live="polite"
-                style={{
-                  marginTop: 18,
-                  padding: 16,
-                  borderRadius: 12,
-                  background: result.abstained
-                    ? "rgba(251,191,36,0.08)"
-                    : "rgba(255,255,255,0.04)",
-                  border: result.abstained
-                    ? "1px solid rgba(251,191,36,0.35)"
-                    : "1px solid var(--glass-border)",
-                }}
-              >
-                {lastAsked && (
-                  <div style={{ marginBottom: 12, paddingBottom: 10, borderBottom: "1px solid var(--glass-border)" }}>
-                    <div style={{ fontSize: 11, color: "var(--muted)", marginBottom: 2 }}>Question</div>
-                    <div style={{ fontSize: 14, whiteSpace: "pre-wrap" }}>{lastAsked}</div>
-                  </div>
-                )}
-
-                <div
-                  style={{
-                    fontSize: 12,
-                    fontWeight: 600,
-                    color: result.abstained ? "#fbbf24" : "#86efac",
-                    marginBottom: 8,
-                  }}
+                <button
+                  type="submit"
+                  className="btn btn-primary btn-sm"
+                  disabled={busy || !question.trim()}
                 >
-                  {result.abstained
-                    ? "Abstained — insufficient evidence in this document"
-                    : `Grounded answer — ${selectedDoc?.filename || "selected document"}`}
-                </div>
-
-                <div style={{ whiteSpace: "pre-wrap", fontSize: 14, lineHeight: 1.55 }}>
-                  {result.answer}
-                </div>
-
-                {result.citations.length > 0 && (
-                  <div style={{ marginTop: 14 }}>
-                    <div style={{ fontSize: 12, color: "var(--muted)", marginBottom: 6 }}>
-                      Sources
-                    </div>
-                    <ul style={{ listStyle: "none", padding: 0, margin: 0, display: "grid", gap: 8 }}>
-                      {result.citations.map((c) => (
-                        <li
-                          key={c.citation_id}
-                          style={{
-                            fontSize: 12,
-                            padding: "8px 10px",
-                            borderRadius: 8,
-                            background: "rgba(106,165,255,0.14)",
-                            border: "1px solid rgba(106,165,255,0.28)",
-                          }}
-                        >
-                          <div>
-                            <strong>[{c.citation_id}]</strong> {c.filename} — Page {c.page_number}
-                          </div>
-                          {c.excerpt && (
-                            <div
-                              style={{
-                                marginTop: 4,
-                                color: "var(--muted)",
-                                whiteSpace: "pre-wrap",
-                                lineHeight: 1.4,
-                              }}
-                            >
-                              {c.excerpt}
-                            </div>
-                          )}
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
+                  <ArrowUp size={14} aria-hidden="true" />
+                  <span>{busy ? "Answering…" : "Ask"}</span>
+                </button>
               </div>
-            )}
-          </>
-        )}
+            </div>
+          </form>
+        </div>
       </section>
+
+      {/* Pane 3 — Source Evidence Panel (hidden until first answer exists) */}
+      {hasAnswers && (
+        <aside
+          className={`ws-sources ${sourcesSheetOpen ? "sheet-open" : ""}`}
+          aria-label="Source excerpts and citations"
+        >
+          <div className="ws-pane-head">
+            <h2 className="ws-pane-title">
+              Sources{activeSources.length > 0 ? ` (${activeSources.length})` : ""}
+            </h2>
+            <button
+              type="button"
+              className="btn btn-ghost btn-icon btn-sm"
+              aria-label="Close source panel"
+              onClick={() => {
+                setSourcesSheetOpen(false);
+                setSourcesCollapsed(true);
+              }}
+            >
+              <X size={14} aria-hidden="true" />
+            </button>
+          </div>
+
+          <div className="ws-sources-list">
+            {activeSources.length === 0 ? (
+              <div className="source-empty">
+                Click any inline citation marker (such as{" "}
+                <span className="mono">[C1]</span>) to inspect its excerpt and page number here.
+              </div>
+            ) : (
+              activeSources.map((c) => {
+                const cidUpper = c.citation_id.toUpperCase();
+                const isSelected =
+                  activeTurn?.id === activeTurnId &&
+                  activeCitationId?.toUpperCase() === cidUpper;
+                const refKey = `${activeTurn.id}:${cidUpper}`;
+                const isLong = Boolean(c.excerpt && c.excerpt.length > EXCERPT_CLAMP_THRESHOLD);
+                const isExpanded = Boolean(expandedExcerpts[refKey]);
+
+                return (
+                  <div
+                    key={refKey}
+                    ref={(node) => {
+                      if (node) sourceRefs.current[refKey] = node;
+                    }}
+                    tabIndex={-1}
+                    className={`source-card ${isSelected ? "active" : ""}`}
+                  >
+                    <button
+                      type="button"
+                      className="source-card-select"
+                      aria-pressed={isSelected}
+                      onClick={() => {
+                        setActiveTurnId(activeTurn.id);
+                        setActiveCitationId(cidUpper);
+                      }}
+                    >
+                      <div className="source-card-head">
+                        <span className="source-card-id">[{c.citation_id}]</span>
+                        <span className="source-card-page">Page {c.page_number}</span>
+                      </div>
+                      <div className="source-card-file" title={c.filename}>
+                        {c.filename}
+                      </div>
+                      {c.excerpt ? (
+                        <p
+                          className={`source-card-excerpt ${
+                            isLong && !isExpanded ? "clamped" : ""
+                          }`}
+                        >
+                          {c.excerpt}
+                        </p>
+                      ) : (
+                        <p
+                          className="source-card-excerpt"
+                          style={{ color: "var(--color-text-muted)" }}
+                        >
+                          No excerpt returned for this source.
+                        </p>
+                      )}
+                    </button>
+
+                    {isLong && (
+                      <button
+                        type="button"
+                        className="source-excerpt-toggle"
+                        aria-expanded={isExpanded}
+                        onClick={() =>
+                          setExpandedExcerpts((prev) => ({
+                            ...prev,
+                            [refKey]: !prev[refKey],
+                          }))
+                        }
+                      >
+                        {isExpanded ? "Show less" : "Show full excerpt"}
+                      </button>
+                    )}
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </aside>
+      )}
     </div>
   );
 }

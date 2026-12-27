@@ -1,100 +1,167 @@
 import React from "react";
 import { useNavigate, useLocation } from "react-router-dom";
+import {
+  BookOpen,
+  Compass,
+  LayoutDashboard,
+  Library,
+  LogOut,
+  MessageSquareText,
+  Moon,
+  Sun,
+  X,
+} from "lucide-react";
 
-export default function Sidebar({ user, onLogout }) {
+const NAV_ITEMS = [
+  { path: "/", label: "Dashboard", Icon: LayoutDashboard },
+  { path: "/chat", label: "AI Workspace", Icon: MessageSquareText },
+  { path: "/library", label: "Library", Icon: Library },
+  { path: "/recommend", label: "Recommendations", Icon: Compass },
+];
+
+export default function Sidebar({
+  user,
+  onLogout,
+  theme = "dark",
+  onThemeChange,
+  isOpen = false,
+  onClose,
+  onDismiss,
+}) {
   const navigate = useNavigate();
   const location = useLocation();
-  const email = user?.email || localStorage.getItem("userEmail");
-  const displayName = user?.name || email || "User";
 
-  const go = (p) => navigate(p);
+  const email = user?.email || localStorage.getItem("userEmail") || "";
+  const displayName = user?.name || (email ? email.split("@")[0] : "User");
+  const safePicture =
+    typeof user?.picture === "string" && /^https?:\/\//i.test(user.picture)
+      ? user.picture
+      : null;
+
   const is = (p) => location.pathname === p;
 
-  const toggleTheme = () => {
-    const isLight = document.documentElement.classList.toggle("light");
-    localStorage.setItem("theme", isLight ? "light" : "dark");
+  const go = (path) => {
+    navigate(path);
+    if (onClose) onClose();
   };
 
-  const navItems = [
-    { path: "/", label: "Dashboard", icon: "📄" },
-    { path: "/chat", label: "Ask AI", icon: "💬" },
-    { path: "/library", label: "My Library", icon: "📚" },
-    { path: "/recommend", label: "Recommendations", icon: "🎓" },
-  ];
+  const handleLogout = () => {
+    if (onClose) onClose();
+    if (onLogout) {
+      onLogout();
+    } else {
+      localStorage.removeItem("token");
+      localStorage.removeItem("user");
+      localStorage.removeItem("userEmail");
+    }
+    navigate("/login", { replace: true });
+  };
 
   return (
-    <aside className="sidebar" aria-label="Workspace sidebar">
-      <div className="sidebar-inner">
-        <h1>
-          <span aria-hidden="true">📘 </span>Study Assistant
-        </h1>
+    <aside
+      id="workspace-sidebar"
+      className={`sidebar ${isOpen ? "open" : ""}`}
+      aria-label="Workspace sidebar"
+    >
+      <div className="sidebar-header">
+        <button
+          type="button"
+          className="sidebar-brand"
+          onClick={() => go("/")}
+          aria-label="Study Assistant — go to Dashboard"
+        >
+          <BookOpen className="sidebar-brand-icon" size={18} strokeWidth={1.8} aria-hidden="true" />
+          <span className="sidebar-brand-title">Study Assistant</span>
+        </button>
 
-        <nav aria-label="Main navigation">
-          {navItems.map((item) => (
+        <button
+          type="button"
+          className="btn btn-ghost btn-icon sidebar-close-btn"
+          aria-label="Close navigation menu"
+          onClick={onDismiss || onClose}
+        >
+          <X size={16} strokeWidth={1.85} aria-hidden="true" />
+        </button>
+      </div>
+
+      <p className="sidebar-section-label">Workspace</p>
+
+      <nav className="sidebar-nav" aria-label="Main navigation">
+        {NAV_ITEMS.map(({ path, label, Icon }) => {
+          const active = is(path);
+          return (
             <button
-              key={item.path}
+              key={path}
               type="button"
-              className={`nav-item ${is(item.path) ? "active" : ""}`}
-              aria-current={is(item.path) ? "page" : undefined}
-              onClick={() => go(item.path)}
+              className={`nav-item ${active ? "active" : ""}`}
+              aria-current={active ? "page" : undefined}
+              onClick={() => go(path)}
             >
-              <span aria-hidden="true">{item.icon}</span>
-              <span>{item.label}</span>
+              <Icon className="nav-item-icon" size={16} strokeWidth={1.7} aria-hidden="true" />
+              <span>{label}</span>
             </button>
-          ))}
-        </nav>
+          );
+        })}
+      </nav>
 
-        <div style={{ marginTop: 14 }}>
-          <button type="button" className="btn" onClick={toggleTheme}>
-            <span aria-hidden="true">🌗</span>
-            <span>Toggle Theme</span>
+      <div className="sidebar-footer">
+        <div className="theme-switch-row" role="group" aria-label="Color theme">
+          <button
+            type="button"
+            className={`theme-switch-opt ${theme === "dark" ? "active" : ""}`}
+            aria-pressed={theme === "dark"}
+            onClick={() => onThemeChange && onThemeChange("dark")}
+          >
+            <Moon size={12} strokeWidth={1.8} aria-hidden="true" />
+            <span>Dark</span>
+          </button>
+          <button
+            type="button"
+            className={`theme-switch-opt ${theme === "light" ? "active" : ""}`}
+            aria-pressed={theme === "light"}
+            onClick={() => onThemeChange && onThemeChange("light")}
+          >
+            <Sun size={12} strokeWidth={1.8} aria-hidden="true" />
+            <span>Paper</span>
           </button>
         </div>
 
-        <div className="sidebar-bottom">
+        <div className="sidebar-account-box">
           <button
             type="button"
             onClick={() => go("/account")}
-            className="nav-item profile-row"
+            className={`sidebar-account ${is("/account") ? "active" : ""}`}
             aria-current={is("/account") ? "page" : undefined}
-            aria-label={`Open account settings for ${displayName}`}
-            style={{ marginBottom: 12, padding: "8px 10px" }}
+            aria-label={`Open account settings for ${displayName}${email ? `, ${email}` : ""}`}
+            title={email ? `${displayName} (${email})` : displayName}
           >
             <span className="avatar" aria-hidden="true">
-              {(displayName || "U")[0].toUpperCase()}
+              {safePicture ? (
+                <img
+                  src={safePicture}
+                  alt=""
+                  referrerPolicy="no-referrer"
+                  className="avatar-img"
+                />
+              ) : (
+                (displayName || "U")[0].toUpperCase()
+              )}
             </span>
-            <span style={{ textAlign: "left", minWidth: 0 }}>
-              <span style={{ display: "block", fontSize: 14, fontWeight: 600 }}>{displayName}</span>
-              <span style={{ display: "block", fontSize: 12, color: "var(--muted)", overflow: "hidden", textOverflow: "ellipsis" }}>
-                {email || "Not Logged In"}
-              </span>
+            <span className="sidebar-account-meta">
+              <span className="sidebar-account-name">{displayName}</span>
+              <span className="sidebar-account-email">{email || "Not signed in"}</span>
             </span>
-          </button>
-
-          <button
-            type="button"
-            className="btn"
-            style={{
-              width: "100%",
-              justifyContent: "center",
-              background: "linear-gradient(90deg,#ff7a7a,#ff5a5a)",
-              borderColor: "rgba(255,80,80,.22)",
-              color: "#fff",
-            }}
-            onClick={() => {
-              if (onLogout) {
-                onLogout();
-              } else {
-                localStorage.removeItem("token");
-                localStorage.removeItem("user");
-                localStorage.removeItem("userEmail");
-              }
-              navigate("/login", { replace: true });
-            }}
-          >
-            Log Out
           </button>
         </div>
+
+        <button
+          type="button"
+          className="btn btn-quiet-danger sidebar-logout-btn"
+          onClick={handleLogout}
+        >
+          <LogOut size={15} strokeWidth={1.7} aria-hidden="true" />
+          <span>Sign out</span>
+        </button>
       </div>
     </aside>
   );
