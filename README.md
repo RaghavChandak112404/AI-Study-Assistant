@@ -2,7 +2,7 @@
 
 AI Study Assistant is a full-stack web application for uploading PDFs and studying directly from your own documents with **citation-grounded Q&A**, **study-intelligence modes**, **persistent per-document chat history**, **secure PDF download**, and **privacy-preserving study recommendations**.
 
-> **Status:** Application features, editorial UI redesign (Dark Archive + Light Paper), Docker/Caddy/Cloudflare Pages hosting preparation, and GitHub Actions CI are complete in the repository. **Public deployment has not been performed yet** — see [DEPLOYMENT.md](DEPLOYMENT.md) for the exact step-by-step setup.
+> **Status:** Application features, editorial UI redesign (Dark Archive + Light Paper), Docker/Caddy/Cloudflare Pages hosting preparation, and GitHub Actions CI are complete in the repository. **Public deployment has not been performed yet.**
 
 ## Architecture & Tech Stack
 - **Frontend (`frontend/`):** React 18, Vite 5, React Router 7, Axios, Google Identity Services (GIS), `lucide-react`, `react-markdown` + `remark-gfm` + `rehype-sanitize`, self-hosted Fontsource Variable fonts (`Fraunces`, `Inter`, `JetBrains Mono`)
@@ -32,8 +32,6 @@ AI Study Assistant is a full-stack web application for uploading PDFs and studyi
 ```text
 .github/workflows/ci.yml   # Offline tests, build, hygiene, Compose & ARM64 build-check
 Caddyfile                  # Auto-HTTPS reverse proxy (11 MB limit, 120s timeouts)
-DEPLOYMENT.md              # Oracle ARM64 + DuckDNS + Caddy + Cloudflare Pages guide
-DESIGN_SYSTEM.md           # Design brief, tokens, and component inventory
 docker-compose.yml         # Private backend + Caddy + persistent study_data volume
 .env.docker.example        # Root Compose BACKEND_DOMAIN placeholder
 backend/
@@ -155,7 +153,7 @@ npm --prefix frontend run build
 ```
 
 ## Deployment
-See [DEPLOYMENT.md](DEPLOYMENT.md) for the complete Oracle Always Free ARM64 + Docker Compose + Caddy + DuckDNS + Cloudflare Pages deployment, backup/restore, and rollback guide.
+Prepared for **Cloudflare Pages** (frontend: `frontend/` root, `npm run build`, `dist/` output, SPA fallback via `frontend/public/_redirects`) and **Oracle Cloud Always Free ARM64** (backend: `docker-compose.yml`, `backend/Dockerfile`, `Caddyfile`, persistent `study_data` volume mounted at `/data`, DuckDNS hostname via root `.env` `BACKEND_DOMAIN`, secrets in `backend/.env`).
 
 ## Author
 Raghav Chandak
