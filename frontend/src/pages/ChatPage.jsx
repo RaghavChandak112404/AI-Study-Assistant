@@ -29,7 +29,7 @@ function normalizeCitations(raw) {
     }));
 }
 
-export default function ChatPage() {
+export default function ChatPage({ onQuestionAsked }) {
   const nav = useNavigate();
   const [searchParams] = useSearchParams();
   const requestedDocId = searchParams.get("doc") || "";
@@ -106,6 +106,7 @@ export default function ChatPage() {
     setChatError("");
     setResult(null);
     setLastAsked(trimmed);
+    if (onQuestionAsked) onQuestionAsked(trimmed);
     try {
       const { data } = await api.post(`/documents/${selectedDocId}/chat`, {
         question: trimmed,

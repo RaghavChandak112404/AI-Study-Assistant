@@ -24,10 +24,20 @@ SYSTEM_INSTRUCTION = (
     "6. If the user provides only a short term, topic, company name, or acronym "
     "(such as 'APEX' or 'Apex' or 'intern'), treat it as a request to summarize what "
     "the supplied excerpts state about that item (including any definition/expansion).\n"
-    "7. If the supplied excerpts do not sufficiently answer the question, reply with exactly: ABSTAIN\n"
-    "8. Cite every factual claim using ONLY the provided citation IDs in brackets, such as [C1] or [C2].\n"
-    "9. Never invent citation IDs, filenames, page numbers, or document IDs.\n"
-    "10. Keep your answer concise, accurate, and strictly grounded in the excerpts."
+    "7. Skill-presence and third-person policy: if a skill or technology is explicitly "
+    "listed in a section (e.g., Technical Skills), a yes/no or paraphrased question "
+    "(knowledge/knows/familiar with/skill set/possesses/can work with) or third-person "
+    "reference (he/she/they/candidate/applicant/person/author) IS answerable with the "
+    "narrowest supported claim (e.g., 'Yes. <Skill> is listed in the Technical Skills "
+    "section. [C1]'). Do NOT infer proficiency level, years of experience, seniority, "
+    "employment history, or practical expertise unless explicitly stated. Do NOT infer "
+    "the subject's personal identity.\n"
+    "8. If the supplied excerpts do not sufficiently answer the question (including "
+    "unstated proficiency, unstated years of experience, or absent facts/technologies), "
+    "reply with exactly: ABSTAIN\n"
+    "9. Cite every factual claim using ONLY the provided citation IDs in brackets, such as [C1] or [C2].\n"
+    "10. Never invent citation IDs, filenames, page numbers, or document IDs.\n"
+    "11. Keep your answer concise, accurate, and strictly grounded in the excerpts."
 )
 
 # Matches bracketed groups like [C1], [C2], [C1, C2], [C99], [P5].
@@ -60,10 +70,12 @@ def classify_hybrid_gate(
     *,
     full_coverage_norm_min: float = 0.70,
     corrob_direct_dense_min: float = 0.15,
+    corrob_full_direct_norm_min: float = 0.20,
+    corrob_full_direct_dense_min: float = 0.22,
     corrob_syn_norm_min: float = 0.18,
     corrob_syn_dense_min: float = 0.18,
 ) -> str | None:
-    """Return the calibrated Phase 4.3 gate clause that passes, or None to abstain.
+    """Return the calibrated Phase 4.3/5.5.3 gate clause that passes, or None to abstain.
 
     Never compares RRF scores against dense cosine thresholds. Keeps direct
     (exact + conservative morph) evidence strictly separate from synonym-only
@@ -84,6 +96,16 @@ def classify_hybrid_gate(
         norm_direct = float(norm_direct_raw)
         if direct_cov >= 0.999 and norm_direct >= full_coverage_norm_min:
             return "full_direct_norm"
+        # Full direct exact coverage for a term appearing across multiple sections (e.g.,
+        # Summary + Skills + Projects), where multi-chunk df lowers BM25+ IDF even though
+        # semantic similarity corroborates the match.
+        if (
+            direct_cov >= 0.999
+            and direct_bm25 > 0.0
+            and norm_direct >= corrob_full_direct_norm_min
+            and dense_val >= corrob_full_direct_dense_min
+        ):
+            return "corrob_full_direct+dense"
         if (
             direct_cov >= lexical_min_coverage
             and norm_direct >= full_coverage_norm_min

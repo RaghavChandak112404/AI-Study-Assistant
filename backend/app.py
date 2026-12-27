@@ -18,6 +18,7 @@ from chat_service import ChatServiceError, answer_document_question
 from config import AppConfig, load_config
 from db import (
     close_db,
+    get_document_pages_by_owner,
     get_user_by_sub,
     init_db,
     list_documents_by_owner,
@@ -32,6 +33,14 @@ from document_service import (
     serialize_public_document,
 )
 from gemini_client import GeminiClient
+from recommend_service import (
+    RecommendationCache,
+    RecommendServiceError,
+    UserRateLimiter,
+    generate_recommendations,
+    normalize_manual_topic,
+    validate_recent_questions,
+)
 
 # Outer multipart limit slightly above 10 MB PDF cap to account for form boundaries.
 MAX_REQUEST_CONTENT_LENGTH = 11 * 1024 * 1024
@@ -68,36 +77,26 @@ def _get_gemini_client(app: Flask):
     return client
 
 
-def youtube_search(q, api_key, n=5):
-    r = requests.get(
-        "https://www.googleapis.com/youtube/v3/search",
-        params={"part": "snippet", "q": q, "type": "video", "key": api_key, "maxResults": n},
-    ).json()
-    out = []
-    for it in r.get("items", []):
-        vid = it.get("id", {}).get("videoId")
-        sn = it.get("snippet", {})
-        if vid:
-            out.append(
-                {
-                    "source": "YouTube",
-                    "title": sn.get("title"),
-                    "snippet": sn.get("description"),
-                    "url": f"https://www.youtube.com/watch?v={vid}",
-                }
-            )
-    return out
+def _get_recommend_cache(app: Flask) -> RecommendationCache:
+    cache = app.config.get("RECOMMEND_CACHE")
+    if cache is None:
+        cache = RecommendationCache(
+            ttl_seconds=int(app.config["RECOMMEND_CACHE_TTL_SECONDS"]),
+            max_entries=int(app.config["RECOMMEND_CACHE_MAX_ENTRIES"]),
+        )
+        app.config["RECOMMEND_CACHE"] = cache
+    return cache
 
 
-def web_search(q, cse_key, cse_cx, n=5):
-    r = requests.get(
-        "https://www.googleapis.com/customsearch/v1",
-        params={"key": cse_key, "cx": cse_cx, "q": q, "num": n},
-    ).json()
-    return [
-        {"source": "Web", "title": i.get("title"), "snippet": i.get("snippet"), "url": i.get("link")}
-        for i in r.get("items", [])
-    ]
+def _get_recommend_rate_limiter(app: Flask) -> UserRateLimiter:
+    limiter = app.config.get("RECOMMEND_RATE_LIMITER")
+    if limiter is None:
+        limiter = UserRateLimiter(
+            max_requests=int(app.config["RECOMMEND_RATE_LIMIT_REQUESTS"]),
+            window_seconds=int(app.config["RECOMMEND_RATE_LIMIT_WINDOW_SECONDS"]),
+        )
+        app.config["RECOMMEND_RATE_LIMITER"] = limiter
+    return limiter
 
 
 def _register_jwt_handlers(jwt: JWTManager) -> None:
@@ -203,8 +202,13 @@ def create_app(
     app.config["CHAT_MAX_CONTEXT_CHARS"] = cfg.chat_max_context_chars
     app.config["CHAT_MAX_OUTPUT_TOKENS"] = cfg.chat_max_output_tokens
     app.config["YOUTUBE_API_KEY"] = cfg.youtube_api_key
-    app.config["GOOGLE_CSE_KEY"] = cfg.google_cse_key
-    app.config["GOOGLE_CSE_CX"] = cfg.google_cse_cx
+    app.config["TAVILY_API_KEY"] = cfg.tavily_api_key
+    app.config["RECOMMEND_MAX_RESULTS_PER_PROVIDER"] = cfg.recommend_max_results
+    app.config["RECOMMEND_CACHE_TTL_SECONDS"] = cfg.recommend_cache_ttl_seconds
+    app.config["RECOMMEND_CACHE_MAX_ENTRIES"] = cfg.recommend_cache_max_entries
+    app.config["RECOMMEND_RATE_LIMIT_REQUESTS"] = cfg.recommend_rate_limit_requests
+    app.config["RECOMMEND_RATE_LIMIT_WINDOW_SECONDS"] = cfg.recommend_rate_limit_window_seconds
+    app.config["RECOMMEND_PROVIDER_TIMEOUT_SECONDS"] = cfg.recommend_provider_timeout_seconds
 
     if overrides:
         app.config.update(overrides)
@@ -452,29 +456,74 @@ def create_app(
             410,
         )
 
-    # ---------- Recommend (kept outside MVP scope) ----------
+    # ---------- Enhanced Recommendations (Phase 5.5) ----------
     @app.route("/recommend", methods=["POST"])
     @jwt_required()
     def recommend():
-        data = request.get_json(silent=True) or {}
-        q = data.get("keywords", "")
-        yt_key = app.config.get("YOUTUBE_API_KEY")
-        cse_key = app.config.get("GOOGLE_CSE_KEY")
-        cse_cx = app.config.get("GOOGLE_CSE_CX")
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return _error_response("INVALID_INPUT", "A JSON request body is required.", 400)
 
-        yt = youtube_search(q, yt_key, 6)
-        web = web_search(q, cse_key, cse_cx, 6)
+        owner_google_sub = get_jwt_identity()
 
-        coursera = web_search(f"{q} course site:coursera.org", cse_key, cse_cx, 5)
-        for c in coursera:
-            c["source"] = "Coursera"
+        raw_manual = data.get("manual_topic")
+        if raw_manual is None and "keywords" in data:
+            raw_manual = data.get("keywords")
+        try:
+            manual_topic = normalize_manual_topic(raw_manual)
+            recent_questions = validate_recent_questions(data.get("recent_questions"))
+        except RecommendServiceError as err:
+            return _error_response(err.code, err.message, err.status_code)
 
-        udemy = web_search(f"{q} course site:udemy.com", cse_key, cse_cx, 5)
-        for u in udemy:
-            u["source"] = "Udemy"
+        raw_filter = data.get("filter", "all")
+        if not isinstance(raw_filter, str):
+            return _error_response("INVALID_INPUT", "filter must be one of: all, video, web.", 400)
+        content_filter = raw_filter.strip().lower() or "all"
 
-        results = yt + coursera + udemy + web
-        return jsonify({"results": results})
+        raw_doc_id = data.get("document_id")
+        document = None
+        document_pages = None
+        if raw_doc_id is not None and raw_doc_id != "":
+            if not isinstance(raw_doc_id, str):
+                return _error_response("INVALID_INPUT", "document_id must be a valid string.", 400)
+            doc_id = raw_doc_id.strip()
+            if doc_id:
+                try:
+                    document = get_owner_document(owner_google_sub, doc_id)
+                except DocumentServiceError as err:
+                    return _error_response(err.code, err.message, err.status_code)
+                if document.get("status") != "ready":
+                    return _error_response(
+                        "INVALID_INPUT",
+                        "Selected document is not ready for topic extraction yet.",
+                        409,
+                    )
+                try:
+                    document_pages = get_document_pages_by_owner(doc_id, owner_google_sub)
+                except sqlite3.Error:
+                    return _error_response("INTERNAL_ERROR", "Unable to read document topics.", 500)
+
+        try:
+            body, status_code = generate_recommendations(
+                owner_google_sub=owner_google_sub,
+                manual_topic=manual_topic,
+                recent_questions=recent_questions,
+                document=document,
+                document_pages=document_pages,
+                content_filter=content_filter,
+                youtube_api_key=app.config.get("YOUTUBE_API_KEY"),
+                tavily_api_key=app.config.get("TAVILY_API_KEY"),
+                max_results_per_provider=int(app.config["RECOMMEND_MAX_RESULTS_PER_PROVIDER"]),
+                timeout_seconds=float(app.config["RECOMMEND_PROVIDER_TIMEOUT_SECONDS"]),
+                cache=_get_recommend_cache(app),
+                rate_limiter=_get_recommend_rate_limiter(app),
+                http_get=app.config.get("RECOMMEND_HTTP_GET"),
+                http_post=app.config.get("RECOMMEND_HTTP_POST"),
+            )
+        except RecommendServiceError as err:
+            return _error_response(err.code, err.message, err.status_code)
+
+        return jsonify(body), status_code
 
     return app
 

@@ -34,6 +34,13 @@ DEFAULT_CHAT_MAX_QUESTION_CHARS = 1000
 DEFAULT_CHAT_MAX_EXCERPT_CHARS = 900
 DEFAULT_CHAT_MAX_CONTEXT_CHARS = 4500
 DEFAULT_CHAT_MAX_OUTPUT_TOKENS = 512
+# Phase 5.5 enhanced recommendations defaults (bounded, in-process cache & rate limit).
+DEFAULT_RECOMMEND_MAX_RESULTS = 5
+DEFAULT_RECOMMEND_CACHE_TTL_SECONDS = 600
+DEFAULT_RECOMMEND_CACHE_MAX_ENTRIES = 128
+DEFAULT_RECOMMEND_RATE_LIMIT_REQUESTS = 20
+DEFAULT_RECOMMEND_RATE_LIMIT_WINDOW_SECONDS = 60
+DEFAULT_RECOMMEND_PROVIDER_TIMEOUT_SECONDS = 8.0
 
 
 class ConfigError(ValueError):
@@ -67,8 +74,13 @@ class AppConfig:
     chat_max_context_chars: int
     chat_max_output_tokens: int
     youtube_api_key: str | None
-    google_cse_key: str | None
-    google_cse_cx: str | None
+    tavily_api_key: str | None
+    recommend_max_results: int
+    recommend_cache_ttl_seconds: int
+    recommend_cache_max_entries: int
+    recommend_rate_limit_requests: int
+    recommend_rate_limit_window_seconds: int
+    recommend_provider_timeout_seconds: float
 
 
 def _optional_str(env: Mapping[str, str], name: str) -> str | None:
@@ -269,6 +281,52 @@ def load_config(
         "CHAT_MAX_OUTPUT_TOKENS",
     )
 
+    recommend_max_results = _parse_positive_int(
+        source.get("RECOMMEND_MAX_RESULTS_PER_PROVIDER"),
+        DEFAULT_RECOMMEND_MAX_RESULTS,
+        "RECOMMEND_MAX_RESULTS_PER_PROVIDER",
+    )
+    if recommend_max_results > 10:
+        raise ConfigError("RECOMMEND_MAX_RESULTS_PER_PROVIDER must be between 1 and 10.")
+
+    recommend_cache_ttl_raw = source.get("RECOMMEND_CACHE_TTL_SECONDS")
+    if recommend_cache_ttl_raw is None or not recommend_cache_ttl_raw.strip():
+        recommend_cache_ttl_seconds = DEFAULT_RECOMMEND_CACHE_TTL_SECONDS
+    else:
+        try:
+            recommend_cache_ttl_seconds = int(recommend_cache_ttl_raw.strip())
+        except ValueError as exc:
+            raise ConfigError("RECOMMEND_CACHE_TTL_SECONDS must be a non-negative integer.") from exc
+        if recommend_cache_ttl_seconds < 0 or recommend_cache_ttl_seconds > 86400:
+            raise ConfigError("RECOMMEND_CACHE_TTL_SECONDS must be between 0 and 86400.")
+
+    recommend_cache_max_entries = _parse_positive_int(
+        source.get("RECOMMEND_CACHE_MAX_ENTRIES"),
+        DEFAULT_RECOMMEND_CACHE_MAX_ENTRIES,
+        "RECOMMEND_CACHE_MAX_ENTRIES",
+    )
+    if recommend_cache_max_entries > 1024:
+        raise ConfigError("RECOMMEND_CACHE_MAX_ENTRIES must be between 1 and 1024.")
+
+    recommend_rate_limit_requests = _parse_positive_int(
+        source.get("RECOMMEND_RATE_LIMIT_REQUESTS"),
+        DEFAULT_RECOMMEND_RATE_LIMIT_REQUESTS,
+        "RECOMMEND_RATE_LIMIT_REQUESTS",
+    )
+    recommend_rate_limit_window_seconds = _parse_positive_int(
+        source.get("RECOMMEND_RATE_LIMIT_WINDOW_SECONDS"),
+        DEFAULT_RECOMMEND_RATE_LIMIT_WINDOW_SECONDS,
+        "RECOMMEND_RATE_LIMIT_WINDOW_SECONDS",
+    )
+    recommend_provider_timeout_seconds = _parse_float_range(
+        source.get("RECOMMEND_PROVIDER_TIMEOUT_SECONDS"),
+        DEFAULT_RECOMMEND_PROVIDER_TIMEOUT_SECONDS,
+        "RECOMMEND_PROVIDER_TIMEOUT_SECONDS",
+        min_value=0.0,
+        max_value=30.0,
+        strict_min=True,
+    )
+
     return AppConfig(
         jwt_secret=jwt_secret,
         jwt_access_token_expires=timedelta(seconds=jwt_expires_seconds),
@@ -295,6 +353,11 @@ def load_config(
         chat_max_context_chars=chat_max_context_chars,
         chat_max_output_tokens=chat_max_output_tokens,
         youtube_api_key=_optional_str(source, "YOUTUBE_API_KEY"),
-        google_cse_key=_optional_str(source, "GOOGLE_CSE_KEY"),
-        google_cse_cx=_optional_str(source, "GOOGLE_CSE_CX"),
+        tavily_api_key=_optional_str(source, "TAVILY_API_KEY"),
+        recommend_max_results=recommend_max_results,
+        recommend_cache_ttl_seconds=recommend_cache_ttl_seconds,
+        recommend_cache_max_entries=recommend_cache_max_entries,
+        recommend_rate_limit_requests=recommend_rate_limit_requests,
+        recommend_rate_limit_window_seconds=recommend_rate_limit_window_seconds,
+        recommend_provider_timeout_seconds=recommend_provider_timeout_seconds,
     )

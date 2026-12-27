@@ -16,13 +16,44 @@ _SYNONYM_MATCH_WEIGHT = 0.50
 _STOPWORDS = frozenset(
     {
         "a", "an", "and", "are", "as", "at", "be", "been", "being", "but", "by",
-        "did", "do", "does", "for", "from", "give", "had", "has", "have", "he",
-        "her", "his", "how", "i", "in", "is", "it", "its", "know", "list", "me",
-        "mention", "my", "of", "on", "or", "our", "say", "she", "show", "tell",
-        "that", "the", "their", "them", "there", "they", "this", "to", "us",
-        "was", "we", "were", "what", "when", "where", "which", "who", "why",
-        "with", "you", "your", "about", "explain", "describe", "happen",
-        "happened", "long", "many", "much", "really", "please",
+        "can", "could", "did", "do", "does", "for", "from", "give", "had", "has",
+        "have", "he", "her", "hers", "herself", "him", "himself", "his", "how",
+        "i", "in", "is", "it", "its", "know", "knows", "list", "listed", "may",
+        "me", "mention", "mentioned", "might", "must", "my", "of", "on", "or",
+        "our", "person", "individual", "candidate", "applicant", "author",
+        "possess", "possesses", "demonstrate", "demonstrates", "include",
+        "includes", "including", "say", "shall", "she", "should", "show", "tell",
+        "that", "the", "their", "them", "themselves", "there", "they", "this",
+        "to", "us", "was", "we", "were", "what", "when", "where", "which", "who",
+        "why", "will", "with", "would", "you", "your", "about", "explain",
+        "describe", "happen", "happened", "long", "many", "much", "really",
+        "please",
+    }
+)
+
+# Framing words stripped ONLY for skill-presence queries (never when depth/years/
+# expert/duration tokens appear, and only when a distinct named subject remains).
+_SKILL_PRESENCE_FRAMING = frozenset(
+    {
+        "knowledge", "knowledgeable", "familiar", "familiarity", "aware",
+        "capable", "ability", "able", "proficient", "proficiency", "expertise",
+        "skill", "skills", "skillset", "set", "background", "experience",
+        "experienced", "part", "good", "any",
+    }
+)
+_SKILL_DEPTH_MARKERS = frozenset(
+    {
+        "year", "years", "month", "months", "duration", "expert", "advanced",
+        "beginner", "intermediate", "senior", "junior", "mastery", "level",
+        "production", "commercial", "industry", "salary", "pay", "degree",
+    }
+)
+_SECTION_GENERIC_TERMS = frozenset(
+    {
+        "technical", "programming", "language", "languages", "framework",
+        "frameworks", "tool", "tools", "technology", "technologies", "stack",
+        "education", "project", "projects", "internship", "intern", "dates",
+        "date", "company", "work", "history", "certification", "certifications",
     }
 )
 
@@ -44,9 +75,9 @@ for _grp in _SYNONYM_GROUPS:
     for _tok in _grp:
         _SYNONYM_MAP[_tok] = _grp - {_tok}
 
-# Preserves acronyms, numbers, C++, C#, and dotted runtime tokens like Node.js.
+# Preserves acronyms, numbers, C++, C#, .NET, and dotted runtime tokens like Node.js.
 _POSSESSIVE_RE = re.compile(r"(?:'s|\u2019s)\b")
-_TOKEN_RE = re.compile(r"[a-z0-9]+(?:\.(?:js|ts|py|io|net|ai))?[+#]*")
+_TOKEN_RE = re.compile(r"\.net\b|[a-z0-9]+(?:\.(?:js|ts|py|io|net|ai))?[+#]*")
 
 
 @dataclass(frozen=True)
@@ -83,13 +114,38 @@ def tokenize_text(text: str) -> list[str]:
 
 
 def extract_query_terms(query: str) -> list[str]:
-    """Return unique normalized content terms from the query (preserving deterministic order)."""
-    raw_tokens = tokenize_text(query)
+    """Return unique normalized content terms from the query (preserving deterministic order).
+
+    Applies general framing-word removal for skill-presence paraphrases (e.g.
+    'Does he have knowledge of Python?' -> ['python'], 'Can he work with Python?' -> ['python'])
+    while preserving depth/duration terms ('years', 'expert', 'duration') and section
+    queries ('skills', 'languages', 'work history', 'Which company did I work at?').
+    """
+    if not isinstance(query, str) or not query:
+        return []
+    # Neutralize idiomatic 'work with <skill>' phrasing without removing 'work' globally.
+    prepped = re.sub(r"\bwork(?:s|ed|ing)?\s+with\b", " ", query.lower())
+    raw_tokens = tokenize_text(prepped)
+    if not raw_tokens:
+        raw_tokens = tokenize_text(query)
     if not raw_tokens:
         return []
     content = [tok for tok in raw_tokens if tok not in _STOPWORDS]
     selected = content if content else raw_tokens
-    return list(dict.fromkeys(selected))
+    deduped = list(dict.fromkeys(selected))
+
+    # Only strip skill-presence framing if NO depth/duration marker is present AND
+    # at least one specific named non-section subject token remains.
+    has_depth_marker = any(t in _SKILL_DEPTH_MARKERS for t in deduped)
+    if not has_depth_marker:
+        named_subjects = [
+            t for t in deduped
+            if t not in _SKILL_PRESENCE_FRAMING and t not in _SECTION_GENERIC_TERMS
+        ]
+        if named_subjects and any(t in _SKILL_PRESENCE_FRAMING for t in deduped):
+            return named_subjects
+
+    return deduped
 
 
 def _token_match_weight(query_term: str, doc_term: str) -> float:

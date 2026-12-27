@@ -317,6 +317,12 @@ def compare_dense_vs_hybrid(
                         and lex_scores[i].norm_direct_bm25 >= 0.70
                     )
                     or (
+                        lex_scores[i].direct_coverage >= 0.999
+                        and lex_scores[i].direct_bm25_score > 0.0
+                        and lex_scores[i].norm_direct_bm25 >= 0.20
+                        and dense_scores[i] >= 0.22
+                    )
+                    or (
                         lex_scores[i].direct_coverage >= lexical_min_coverage
                         and lex_scores[i].norm_direct_bm25 >= 0.70
                         and dense_scores[i] >= 0.15

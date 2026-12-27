@@ -42,7 +42,7 @@ function NotFoundPage() {
   );
 }
 
-function AuthenticatedShell({ user, onLogout }) {
+function AuthenticatedShell({ user, onLogout, recentQuestions, onQuestionAsked }) {
   const location = useLocation();
   const title = PAGE_TITLES[location.pathname] || "Not Found";
 
@@ -58,8 +58,8 @@ function AuthenticatedShell({ user, onLogout }) {
           <Routes>
             <Route path="/" element={<Dashboard />} />
             <Route path="/library" element={<LibraryPage />} />
-            <Route path="/chat" element={<ChatPage />} />
-            <Route path="/recommend" element={<RecommendPage />} />
+            <Route path="/chat" element={<ChatPage onQuestionAsked={onQuestionAsked} />} />
+            <Route path="/recommend" element={<RecommendPage recentQuestions={recentQuestions} />} />
             <Route path="/account" element={<AccountPage user={user} onLogout={onLogout} />} />
             <Route path="/login" element={<Navigate to="/" replace />} />
             <Route path="/signup" element={<Navigate to="/" replace />} />
@@ -76,6 +76,17 @@ export default function App() {
   const [user, setUser] = useState(() => getStoredUser());
   const [checkingSession, setCheckingSession] = useState(() => Boolean(localStorage.getItem("token")));
   const [sessionNotice, setSessionNotice] = useState("");
+  // In-memory only (cleared on logout/refresh; never stored in localStorage or DB).
+  const [recentQuestions, setRecentQuestions] = useState([]);
+
+  const handleQuestionAsked = useCallback((q) => {
+    const trimmed = typeof q === "string" ? q.trim() : "";
+    if (!trimmed) return;
+    setRecentQuestions((prev) => {
+      const deduped = prev.filter((item) => item.toLowerCase() !== trimmed.toLowerCase());
+      return [trimmed, ...deduped].slice(0, 5);
+    });
+  }, []);
 
   useEffect(() => {
     const saved = localStorage.getItem("theme");
@@ -86,6 +97,7 @@ export default function App() {
     clearAuthSession();
     setToken(null);
     setUser(null);
+    setRecentQuestions([]);
     setCheckingSession(false);
     setSessionNotice(notice);
   }, []);
@@ -165,7 +177,12 @@ export default function App() {
           </div>
         </div>
       ) : token ? (
-        <AuthenticatedShell user={user} onLogout={handleLogout} />
+        <AuthenticatedShell
+          user={user}
+          onLogout={handleLogout}
+          recentQuestions={recentQuestions}
+          onQuestionAsked={handleQuestionAsked}
+        />
       ) : (
         <main id="main-content">
           <Routes>
