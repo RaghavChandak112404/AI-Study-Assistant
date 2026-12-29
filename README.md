@@ -87,8 +87,3 @@ The frontend is a static build on Cloudflare Pages. It needs `VITE_API_BASE_URL`
 - Answers are not streamed
 - Uploads are capped at 10 MB and 100 pages
 
-## Next
-
-- OCR for scanned PDFs
-- Multi-document chat
-- Streaming answers
